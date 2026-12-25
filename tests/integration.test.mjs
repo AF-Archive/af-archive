@@ -209,3 +209,45 @@ test('legacy upload credential can be disabled independently',async()=>{
   try{assert.equal((await post('upload',form(env.UPLOAD_PASSWORD))).status,401)}
   finally{env.ALLOW_LEGACY_UPLOAD='yes'}
 })
+
+const admin=(route,data)=>post(route,{...data,password:env.ADMIN_PASSWORD})
+const review=(id,action)=>admin('approve',{id,action})
+globalThis.caches={default:{delete:async()=>true}}
+env.MEDIA.delete=async key=>objects.delete(key)
+
+test('stale reject cannot remove published media or its thumbnail',async()=>{
+  const {id}=await (await post('upload',form())).json()
+  assert.equal((await review(id,'approve')).status,200)
+  assert.equal((await review(id,'reject')).status,409)
+  assert.equal((await review(id,'approve')).status,409)
+  assert.ok(objects.has(id+'.mp4')&&objects.has(id+'-thumb.jpg'))
+  assert.equal((await get('/item/'+id)).status,200)
+})
+test('stale approval cannot resurrect a rejected item',async()=>{
+  const {id}=await (await post('upload',form())).json()
+  assert.equal((await admin('delete',{id})).status,409)
+  assert.equal((await review(id,'reject')).status,200)
+  assert.equal((await review(id,'approve')).status,409)
+  assert.ok(!objects.has(id+'.mp4')&&!objects.has(id+'-thumb.jpg'))
+  assert.equal((await get('/item/'+id)).status,404)
+})
+test('deletion preserves keys referenced by another record',async()=>{
+  const a=await sample(), b=await sample()
+  db.prepare('UPDATE media SET thumb_key=? WHERE id=?').run(a.id+'-thumb.jpg',b.id)
+  assert.equal((await admin('delete',a)).status,200)
+  assert.ok(objects.has(a.id+'-thumb.jpg'))
+  assert.equal((await admin('delete',b)).status,200)
+  assert.ok(!objects.has(a.id+'-thumb.jpg'))
+})
+test('failed storage removal is private immediately and independently retryable',async()=>{
+  const {id}=await sample(),del=env.MEDIA.delete
+  env.MEDIA.delete=async()=>{throw Error('simulated outage')}
+  try{
+    const result=await admin('delete',{id})
+    assert.equal((await result.json()).cleanupPending,2)
+    assert.equal((await get('/media/'+id+'.mp4')).status,404)
+  }finally{env.MEDIA.delete=del}
+  assert.equal((await admin('cleanup',{})).status,200)
+  assert.ok(!objects.has(id+'.mp4')&&!objects.has(id+'-thumb.jpg'))
+  assert.equal((await (await admin('cleanup',{})).json()).remaining,0)
+})

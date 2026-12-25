@@ -113,7 +113,7 @@ async function lookup(offset=0){
         const result=await fetch('/api/'+task,{method:'POST',headers:{'Content-Type':'application/json'},
           body:JSON.stringify({...changes,id:item.id,password})})
         if(!result.ok){status.textContent='Change failed. Check the password and fields.';return}
-        if(task==='delete')card.remove()
+        if(task==='delete'){card.remove();if((await result.json()).cleanupPending)cleanupNote.textContent='Removed from archive. File cleanup pending.'}
         else{heading.textContent=changes.title+' · '+item.id;status.textContent='Saved'}
       }
       card.append(button)
@@ -129,3 +129,10 @@ async function lookup(offset=0){
   }else if(!items.length)published.textContent='No matches'
 }
 document.getElementById('searchMedia').onclick=()=>lookup()
+
+const cleanupNote=document.getElementById('cleanupStatus')
+document.getElementById('retryCleanup').onclick=async()=>{
+  const password=document.getElementById('pw').value
+  const res=await fetch('/api/cleanup',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password})})
+  cleanupNote.textContent=res.ok?'Pending file removals: '+(await res.json()).remaining:'Cleanup failed. Check your password.'
+}

@@ -1,3 +1,4 @@
+import { cleanup, removeItem } from './cleanup.mjs'
 import { manageKeys, uploader } from './contributors.mjs'
 import { community } from './community.mjs'
 import { gallery } from './gallery.mjs'
@@ -155,14 +156,6 @@ async function saveThumb(env, id, thumb) {
   return thumbKey;
 }
 
-// Deletes an item's files from storage and from this location's cache.
-async function removeFiles(env, origin, row) {
-  for (const key of [row.r2_key, row.thumb_key]) {
-    if (!key) continue;
-    await env.MEDIA.delete(key);
-    await caches.default.delete(origin + "/media/" + key);
-  }
-}
 
 export default {
   async fetch(request, env, ctx) {
@@ -212,6 +205,16 @@ export default {
 
     if (path === "/api/multipart/complete" && request.method === "POST") {
       return handleMultipartComplete(request, env);
+    }
+
+    if (path === "/api/cleanup" && request.method==="POST"){
+      const data=await request.json()
+      const denied=await checkPassword(request,env,data.password,env.ADMIN_PASSWORD)
+      if(denied)return denied
+      const {results}=await env.DB.prepare("SELECT object_key FROM archive_cleanup ORDER BY queued_at LIMIT 10").all()
+      await cleanup(env,url.origin,results.map(r=>r.object_key))
+      const {remaining}=await env.DB.prepare("SELECT count(*) AS remaining FROM archive_cleanup").first()
+      return Response.json({remaining})
     }
 
     if (path === "/api/delete" && request.method === "POST") {
@@ -439,13 +442,7 @@ async function handleDelete(request, env) {
 
   if (!id) return new Response("Bad request", { status: 400 });
 
-  const row = await env.DB.prepare("SELECT r2_key, thumb_key FROM media WHERE id = ?").bind(id).first();
-  if (!row) return new Response("Not found", { status: 404 });
-
-  await removeFiles(env, new URL(request.url).origin, row);
-  await env.DB.prepare("DELETE FROM media WHERE id = ?").bind(id).run();
-
-  return Response.json({ ok: true });
+  return removeItem(env,new URL(request.url).origin,id,1)
 }
 
 // Changes an item's details. Requires the admin password.
@@ -489,14 +486,10 @@ async function handleApprove(request, env) {
   if (denied) return denied;
   if (!data.id || !["approve", "reject"].includes(data.action)) return new Response("Bad request", { status: 400 });
 
-  if (data.action === "reject") {
-    const row = await env.DB.prepare("SELECT r2_key, thumb_key FROM media WHERE id = ?").bind(data.id).first();
-    if (row) await removeFiles(env, new URL(request.url).origin, row);
-    await env.DB.prepare("DELETE FROM media WHERE id = ?").bind(data.id).run();
-  } else {
-    await env.DB.prepare("UPDATE media SET approved = 1 WHERE id = ?").bind(data.id).run();
-  }
-  return Response.json({ ok: true });
+  if (data.action === "reject") return removeItem(env,new URL(request.url).origin,data.id,0)
+  const updated=await env.DB.prepare("UPDATE media SET approved = 1 WHERE id = ? AND approved = 0 RETURNING id").bind(data.id).first()
+  if(!updated)return new Response("Item already reviewed. Reload pending uploads.",{status:409})
+  return Response.json({ok:true})
 }
 
 // Lists items that still need a thumbnail. GIFs are left alone so they stay animated.
@@ -869,7 +862,7 @@ function renderAdmin(title) {
 <button onclick="loadPending()">Load pending</button>
 <button id="missingBtn" onclick="generateMissing()">Generate missing thumbnails</button>
 <p id="missingStatus"></p>
-<button id="keys">Contributor keys</button><div id="keyList"></div><button id="moderate">Review comments and links</button><div id="community"></div><script defer src="/moderate.js"></script><div id="list"></div><h2>Published media</h2><input id="lookup" aria-label="Search published media" maxlength="160"><button id="searchMedia">Search</button><div id="published"></div>
+<button id="retryCleanup">Retry pending file removals</button><p id="cleanupStatus" role="status"></p><button id="keys">Contributor keys</button><div id="keyList"></div><button id="moderate">Review comments and links</button><div id="community"></div><script defer src="/moderate.js"></script><div id="list"></div><h2>Published media</h2><input id="lookup" aria-label="Search published media" maxlength="160"><button id="searchMedia">Search</button><div id="published"></div>
 <script>${SHARED_JS}${THUMB_JS}
 async function generateMissing() {
   const password = document.getElementById('pw').value;
@@ -940,13 +933,17 @@ async function loadPending() {
 }
 document.addEventListener('click', async (e) => {
   if (!e.target.dataset.id) return;
+  if (e.target.dataset.action==='reject'&&!confirm('Reject this pending item and delete its files?'))return;
   const password = document.getElementById('pw').value;
   const res = await fetch('/api/approve', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ password, id: e.target.dataset.id, action: e.target.dataset.action })
   });
-  if (res.ok) e.target.closest('.item').remove();
+  if (res.ok) {
+    e.target.closest('.item').remove()
+    if((await res.json()).cleanupPending)document.getElementById('cleanupStatus').textContent='Removed from archive. File cleanup pending.'
+  }
   else alert(await res.text());
 });
 </script>

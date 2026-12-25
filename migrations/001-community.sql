@@ -25,3 +25,16 @@ CREATE TABLE IF NOT EXISTS contributor_keys(
 CREATE TABLE IF NOT EXISTS multipart_contributors(
   r2_key TEXT PRIMARY KEY, contributor_id TEXT NOT NULL, created_at INTEGER NOT NULL
 );
+
+-- Deletion and recording the keys are a single database operation.
+-- R2 cleanup can then be retried independently after a transient failure.
+CREATE TABLE IF NOT EXISTS archive_cleanup (
+  object_key TEXT PRIMARY KEY, queued_at INTEGER NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS archive_enqueue_deleted AFTER DELETE ON media
+BEGIN
+  INSERT OR IGNORE INTO archive_cleanup(object_key,queued_at)
+    SELECT OLD.r2_key, unixepoch() WHERE length(OLD.r2_key)>0;
+  INSERT OR IGNORE INTO archive_cleanup(object_key,queued_at)
+    SELECT OLD.thumb_key, unixepoch() WHERE length(OLD.thumb_key)>0;
+END;

@@ -33,3 +33,9 @@ Hot counts hearts from the last seven days. Top counts all hearts. Comments post
 ## Remaining launch checks
 
 The video duration check is browser-side. Recheck server-side media validation and metadata handling before launch. Files may retain embedded metadata. Test the actual D1 schema and R2 transfers, browser media support and production costs with realistic volumes. No migration or deployment has been performed by these tests.
+
+## Deletion and verification
+
+The archive_enqueue_deleted trigger and archive_cleanup table in 001-community.sql must exist before enabling moderation. A conditional DELETE claims only a pending item for rejection or an approved item for removal. A second reviewer receives a conflict. The queue stores only the removed row's object keys. Cleanup checks for references in both media columns before deleting. In /admin, Retry pending file removals processes at most ten keys per press. This permanently removes unreferenced objects already queued by a previous deletion. Retain backups separately.
+
+Run `node --test tests/migration.test.mjs` to rehearse on 3,000 synthetic records. The SQLite transaction rollback test checks a discarded local rehearsal, not a D1 disaster recovery or R2 restore. Before staging, check that the real media table has the expected column names and key constraints, and that any existing triggers or similarly named tables are compatible. Rehearse the actual schema on an isolated instance.
