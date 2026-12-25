@@ -1,6 +1,7 @@
+import { gallery } from './gallery.mjs'
 import { catalog } from "./catalog.mjs";
 
-const CATEGORIES = ["Edits", "Memes", "Photos", "Clips"];
+const CATEGORIES = ["Edits", "Memes", "Photos", "Clips", "GIFs"];
 
 // Christmas look: "auto" shows it all December (US Eastern time) and removes it
 // by itself on January 1. Use "on" or "off" to override that.
@@ -43,6 +44,7 @@ function prepareTables(env) {
   tablesReady ??= (async () => {
     await env.DB.prepare("CREATE TABLE IF NOT EXISTS limits (key TEXT PRIMARY KEY, count INTEGER NOT NULL, expires_at INTEGER NOT NULL)").run();
     await env.DB.prepare("CREATE TABLE IF NOT EXISTS uploads (r2_key TEXT PRIMARY KEY, upload_id TEXT NOT NULL, size INTEGER NOT NULL, trusted INTEGER NOT NULL, created_at INTEGER NOT NULL)").run();
+    await env.DB.prepare("CREATE TABLE IF NOT EXISTS review_sessions (ticket TEXT PRIMARY KEY, expires_at INTEGER NOT NULL)").run();
     await env.DB.prepare("DELETE FROM limits WHERE expires_at <= ?").bind(Date.now()).run();
     await env.DB.prepare("DELETE FROM uploads WHERE created_at <= ?").bind(Date.now() - 7 * DAY).run();
   })().catch(err => {
@@ -65,6 +67,16 @@ function visitorId(request) {
     groups.push(...tail);
   }
   return groups.slice(0, 4).join(":");
+}
+
+// Derive a pseudonymous counter key without writing raw network addresses.
+async function rateKey(request,env) {
+  const secret=env.RATE_SECRET || env.ADMIN_PASSWORD;
+  if (!secret) throw Error("Missing rate-limit secret");
+  const enc=new TextEncoder();
+  const key=await crypto.subtle.importKey("raw",enc.encode(secret),{name:"HMAC",hash:"SHA-256"},false,["sign"]);
+  const digest=await crypto.subtle.sign("HMAC",key,enc.encode("archive-rate:"+visitorId(request)));
+  return Array.from(new Uint8Array(digest),n=>n.toString(16).padStart(2,"0")).join("");
 }
 
 // Adds to a counter in one step, so simultaneous requests can't slip past it.
@@ -98,7 +110,7 @@ function tooMany(message, wait) {
 // The attempt is counted before checking and given back if it was right.
 async function checkPassword(request, env, given, expected) {
   await prepareTables(env);
-  const key = "password:" + visitorId(request);
+  const key = "password:" + await rateKey(request,env);
   const wait = await takeFromLimit(env, key, 1, LIMITS.wrongPasswords, 15 * MINUTE);
   if (wait) return tooMany("Too many wrong passwords.", wait);
   if (!given || ![].concat(expected).includes(given)) return new Response("Wrong password", { status: 401 });
@@ -112,7 +124,7 @@ async function checkGuestUpload(request, env, size) {
     return new Response("Files over " + LIMITS.guestFileSize / MB + " MB need the upload password.", { status: 413 });
   }
   await prepareTables(env);
-  const visitor = visitorId(request);
+  const visitor = await rateKey(request,env);
   const counters = [
     ["files:" + visitor, 1, LIMITS.guestFilesPerDay, "You have reached the daily number of uploads without a password."],
     ["bytes:" + visitor, size, LIMITS.guestBytesPerDay, "You have reached the daily upload size without a password."],
@@ -155,14 +167,8 @@ export default {
     const url = new URL(request.url);
     const path = url.pathname;
 
-    if (path === "/" || path === "/index.html") {
-      return new Response(renderGallery(env.SITE_TITLE), {
-        headers: { "Content-Type": "text/html; charset=utf-8" },
-      });
-    }
-
-    if (path === "/upload") {
-      return new Response(renderUpload(env.SITE_TITLE), {
+    if (path === "/" || path === "/index.html" || path === "/upload") {
+      return new Response(gallery(THUMB_JS), {
         headers: { "Content-Type": "text/html; charset=utf-8" },
       });
     }
@@ -259,7 +265,7 @@ async function handleUpload(request, env) {
   const creator = form.get("creator") || "";
   const thumb = form.get("thumb");
 
-  if (!file || typeof file === "string" || !CATEGORIES.includes(category)) {
+  if (!file || typeof file === "string" || !file.size || file.size > 50*MB || !CATEGORIES.includes(category)) {
     return new Response("Bad request", { status: 400 });
   }
 
@@ -285,7 +291,7 @@ async function handleUpload(request, env) {
   await env.DB.prepare(
     "INSERT INTO media (id, filename, r2_key, category, tags, description, title, creator, uploaded_at, approved, thumb_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
   )
-    .bind(id, clip(file.name, 255), r2Key, category, clip(tags, 500), clip(description, 5000), clip(title, 300).trim(), clip(creator, 200), Date.now(), approved, thumbKey)
+    .bind(id, r2Key, r2Key, category, clip(tags, 500), clip(description, 5000), clip(title, 300).trim(), clip(creator, 200), Date.now(), approved, thumbKey)
     .run();
 
   return Response.json({ ok: true, id, approved });
@@ -308,7 +314,7 @@ async function handleMultipartStart(request, env) {
   const title = clip(form.get("title"), 300).trim();
   const creator = form.get("creator") || "";
 
-  if (!filename || !Number.isSafeInteger(size) || size <= 0 || !CATEGORIES.includes(category)) {
+  if (!filename || !Number.isSafeInteger(size) || size > LIMITS.guestFileSize || size <= 0 || !CATEGORIES.includes(category)) {
     return new Response("Bad request", { status: 400 });
   }
 
@@ -400,7 +406,7 @@ async function handleMultipartComplete(request, env) {
   await env.DB.prepare(
     "INSERT INTO media (id, filename, r2_key, category, tags, description, title, creator, uploaded_at, approved, thumb_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
   )
-    .bind(id, clip(filename, 255), key, category, clip(tags, 500), clip(description, 5000), clip(title, 300).trim(), clip(creator, 200), Date.now(), approved, thumbKey)
+    .bind(id, key, key, category, clip(tags, 500), clip(description, 5000), clip(title, 300).trim(), clip(creator, 200), Date.now(), approved, thumbKey)
     .run();
 
   await env.DB.prepare("DELETE FROM uploads WHERE r2_key = ?").bind(key).run();
@@ -429,7 +435,7 @@ async function handleDelete(request, env) {
 // Changes an item's details. Works with the upload or the admin password.
 async function handleEdit(request, env) {
   const data = await request.json();
-  const denied = await checkPassword(request, env, data.password, [env.UPLOAD_PASSWORD, env.ADMIN_PASSWORD]);
+  const denied = await checkPassword(request, env, data.password, env.ADMIN_PASSWORD);
   if (denied) return denied;
   if (!data.id || !CATEGORIES.includes(data.category)) return new Response("Bad request", { status: 400 });
   const title = clip(data.title, 300).trim();
@@ -451,14 +457,21 @@ async function handlePending(request, env) {
   const { results } = await env.DB.prepare(
     "SELECT id, filename, r2_key, category, tags, description, title, creator, uploaded_at, thumb_key FROM media WHERE approved = 0 ORDER BY uploaded_at DESC LIMIT 100"
   ).all();
-  return Response.json(results || []);
+  // Short-lived access to pending previews, never put credentials in URLs.
+  const ticket = crypto.randomUUID();
+  await env.DB.prepare("DELETE FROM review_sessions WHERE expires_at <= ?").bind(Date.now()).run();
+  await env.DB.prepare("INSERT INTO review_sessions VALUES (?, ?)").bind(ticket, Date.now()+15*MINUTE).run();
+  return Response.json(results || [], {headers:{
+    "Cache-Control":"private, no-store",
+    "Set-Cookie":"af_review="+ticket+"; Path=/media/; HttpOnly; Secure; SameSite=Strict; Max-Age=900"
+  }});
 }
 
 async function handleApprove(request, env) {
   const data = await request.json();
   const denied = await checkPassword(request, env, data.password, env.ADMIN_PASSWORD);
   if (denied) return denied;
-  if (!data.id) return new Response("Bad request", { status: 400 });
+  if (!data.id || !["approve", "reject"].includes(data.action)) return new Response("Bad request", { status: 400 });
 
   if (data.action === "reject") {
     const row = await env.DB.prepare("SELECT r2_key, thumb_key FROM media WHERE id = ?").bind(data.id).first();
@@ -476,7 +489,7 @@ async function handleMissingThumbs(request, env) {
   const denied = await checkPassword(request, env, data.password, env.ADMIN_PASSWORD);
   if (denied) return denied;
   const { results } = await env.DB.prepare(
-    "SELECT id, filename, r2_key FROM media WHERE thumb_key IS NULL ORDER BY uploaded_at DESC"
+    "SELECT id, filename, r2_key FROM media WHERE approved = 1 AND thumb_key IS NULL ORDER BY uploaded_at DESC"
   ).all();
   return Response.json((results || []).filter(i => !/\.gif$/i.test(i.r2_key)));
 }
@@ -515,14 +528,23 @@ async function handleMedia(request, url, env, ctx) {
   if (request.method !== "GET" && request.method !== "HEAD") {
     return new Response("Method not allowed", { status: 405 });
   }
-  const key = url.pathname.replace("/media/", "");
+  const key = url.pathname.slice("/media/".length);
+  const row = await env.DB.prepare("SELECT approved FROM media WHERE r2_key = ? OR thumb_key = ? LIMIT 1").bind(key,key).first();
+  if (!row) return new Response("Not found",{status:404});
+  if (!row.approved) {
+    const ticket = /(?:^|; *)af_review=([a-f0-9-]{36})(?:;|$)/.exec(request.headers.get("Cookie") || "")?.[1];
+    if (!ticket) return new Response("Not found",{status:404});
+    await prepareTables(env);
+    const active = await env.DB.prepare("SELECT 1 FROM review_sessions WHERE ticket = ? AND expires_at > ?").bind(ticket,Date.now()).first();
+    if (!active) return new Response("Not found",{status:404});
+  }
   const ext = getExtension(key);
   const isVideo = !!ext && MEDIA_TYPES[ext].startsWith("video/");
   const range = parseRange(request.headers.get("Range"));
 
 // Photos and thumbnails are kept in Cloudflare's cache. Videos are streamed
 // from storage in pieces, which the cache can't store.
-  const useCache = request.method === "GET" && !range && !isVideo;
+  const useCache = row.approved && request.method === "GET" && !range && !isVideo;
   const cacheKey = url.origin + url.pathname;
   if (useCache) {
     const cached = await caches.default.match(cacheKey);
@@ -551,7 +573,7 @@ async function handleMedia(request, url, env, ctx) {
     "Content-Type": ext ? MEDIA_TYPES[ext] : "application/octet-stream",
     "X-Content-Type-Options": "nosniff",
 // Browsers keep files for a year, Cloudflare for a day
-    "Cache-Control": "public, max-age=31536000, s-maxage=86400",
+    "Cache-Control": row.approved ? "public, max-age=31536000, s-maxage=86400" : "private, no-store",
     "Accept-Ranges": "bytes",
     "ETag": object.httpEtag,
   };
@@ -800,496 +822,6 @@ document.getElementById('copy').onclick = async (e) => {
     prompt('Copy this link:', link);
   }
 };
-</script>
-</body>
-</html>`;
-}
-
-function renderGallery(title) {
-  const xmas = isChristmas();
-  const catOptions = CATEGORIES.map(c => "<option>" + c + "</option>").join("");
-  return `<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<title>${title}</title>
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='12' fill='%23000'/><ellipse cx='32' cy='40' rx='22' ry='18' fill='%235a8c3a'/><ellipse cx='28' cy='28' rx='8' ry='5' fill='%23fff'/><ellipse cx='42' cy='28' rx='8' ry='5' fill='%23fff'/><circle cx='29' cy='28' r='2.5' fill='%23000'/><circle cx='43' cy='28' r='2.5' fill='%23000'/><path d='M26 36 Q32 42 40 36' stroke='%23c48a5a' stroke-width='3' fill='none' stroke-linecap='round'/><path d='M22 48 Q18 58 26 56' fill='%235a8c3a'/></svg>">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<style>
-  :root { --af-orange: #e85d04; --bg: #0a0a0a; --card: #141414; --text: #f0f0f0; --muted: #888; }
-  * { box-sizing: border-box; }
-  body { background: var(--bg); color: var(--text); font-family: system-ui, -apple-system, sans-serif; margin: 0; line-height: 1.5; }
-  .header { background: linear-gradient(135deg, #1a0a0a 0%, #0a0a0a 100%); border-bottom: 3px solid var(--af-orange); padding: 36px 24px 28px; }
-  .header h1 { margin: 0; font-size: clamp(2.8rem, 9vw, 5rem); font-weight: 900; letter-spacing: -0.04em; color: #fff; line-height: 0.85; }
-  .header h1 span { color: var(--af-orange); }
-  .header p { margin: 10px 0 0; color: var(--muted); font-size: 1.1rem; }
-  .container { max-width: 1400px; margin: 0 auto; padding: 28px 24px; }
-  .toolbar { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; margin-bottom: 28px; }
-  select, #search { background: #1e1e1e; color: var(--text); border: 1px solid #333; padding: 10px 16px; border-radius: 6px; font-size: 0.95rem; }
-  #search { flex: 1; min-width: 200px; }
-  .btn { background: var(--af-orange); color: #000; border: none; padding: 10px 18px; border-radius: 6px; font-weight: 700; text-decoration: none; display: inline-block; font-size: 0.95rem; }
-  .btn:hover { filter: brightness(1.1); }
-  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 22px; }
-  .card { background: var(--card); border-radius: 12px; overflow: hidden; border: 1px solid #222; transition: transform 0.15s ease, border-color 0.15s; position: relative; }
-  .card:hover { transform: translateY(-4px); border-color: #3a3a3a; }
-  .card img, .card video { width: 100%; height: 210px; object-fit: cover; background: #111; display: block; }
-  .video-thumb { position: relative; cursor: pointer; }
-  .play-icon { position: absolute; top: 80px; left: 50%; transform: translateX(-50%); width: 48px; height: 48px; background: rgba(0,0,0,0.55); border-radius: 50%; display: flex; align-items: center; justify-content: center; color: white; font-size: 22px; pointer-events: none; }
-  .meta { padding: 14px 16px 18px; }
-  .cat { display: inline-block; background: var(--af-orange); color: #000; font-size: 0.72rem; font-weight: 800; padding: 3px 8px; border-radius: 4px; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 8px; }
-  .filename { font-weight: 600; margin-bottom: 4px; word-break: break-word; }
-  .filename a { color: inherit; text-decoration: none; }
-  .filename a:hover { text-decoration: underline; }
-  #player { width: 100vw; height: 100vh; height: 100dvh; max-width: none; max-height: none; margin: 0; padding: 0; border: none; background: #000; color: var(--text); }
-  #player[open] { display: flex; flex-direction: column; }
-  #player video { flex: 1; min-height: 0; width: 100%; background: #000; }
-  .player-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); background: var(--card); }
-  .player-info { flex: 1 1 200px; min-width: 0; }
-  #playerTitle { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  #playerNote { color: var(--muted); font-size: 0.85rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .player-bar button { background: #2a2a2a; color: #fff; border: none; border-radius: 6px; padding: 10px 14px; font-size: 0.95rem; cursor: pointer; }
-  .player-bar button:disabled { opacity: 0.35; cursor: default; }
-  .player-bar label { display: flex; align-items: center; gap: 6px; font-size: 0.9rem; cursor: pointer; }
-  .player-bar input { width: 18px; height: 18px; accent-color: var(--af-orange); }
-  #editor { width: min(480px, calc(100vw - 32px)); background: var(--card); color: var(--text); border: 1px solid #333; border-radius: 12px; padding: 20px; }
-  #editor::backdrop { background: rgba(0,0,0,0.75); }
-  #editor h2 { margin: 0; font-size: 1.2rem; }
-  #editor label { display: block; margin: 12px 0 4px; font-size: 0.9rem; }
-  #editor input, #editor select, #editor textarea { width: 100%; background: #1e1e1e; color: var(--text); border: 1px solid #333; border-radius: 6px; padding: 10px; font: inherit; font-size: 1rem; }
-  #editError { color: #ff6b6b; font-size: 0.9rem; min-height: 1.4em; margin: 10px 0; }
-  #editor .btn { cursor: pointer; }
-  #editor .plain { background: transparent; color: var(--muted); }
-  #viewer { width: 100vw; height: 100vh; height: 100dvh; max-width: none; max-height: none; margin: 0; padding: 0; border: none; background: rgba(0,0,0,0.94); }
-  #viewer img { width: 100%; height: 100%; object-fit: contain; display: block; cursor: zoom-out; }
-  #viewer button { position: absolute; top: 12px; right: 12px; width: 44px; height: 44px; border: none; border-radius: 50%; background: rgba(60,60,60,0.8); color: #fff; font-size: 20px; cursor: pointer; }
-  .desc, .tags { font-size: 0.85rem; color: var(--muted); }
-  .download { display: inline-block; margin-top: 12px; color: var(--af-orange); font-size: 0.9rem; text-decoration: none; font-weight: 600; }
-  .download:hover { text-decoration: underline; }
-  .delete-btn { margin-left: 12px; background: transparent; border: 1px solid #555; color: #888; padding: 4px 10px; border-radius: 4px; font-size: 0.8rem; cursor: pointer; }
-  .edit-btn { margin-left: 12px; background: transparent; border: 1px solid #555; color: #888; padding: 4px 10px; border-radius: 4px; font-size: 0.8rem; cursor: pointer; }
-  .edit-btn:hover { border-color: var(--af-orange); color: var(--af-orange); }
-  .delete-btn:hover { border-color: #c41e3a; color: #c41e3a; }
-  .footer { margin-top: 48px; padding: 24px; text-align: center; color: var(--muted); font-size: 0.9rem; border-top: 1px solid #222; }
-  .footer a { color: var(--af-orange); text-decoration: none; }
-  .footer a:hover { text-decoration: underline; }
-${xmas ? CHRISTMAS_CSS : ""}</style>
-</head>
-<body>
-<div class="header">
-  <h1>AMERICA <span>FIRST</span></h1>
-  <p>${xmas ? "🎄 Merry Christmas! Unwrap our" : "Archive of"} edits, memes, photos, and clips</p>
-</div>${xmas ? christmasLights() + christmasSnow() : ""}
-<div class="container">
-  <div class="toolbar">
-    <input type="text" id="search" placeholder="Search title, tags, or creator…">
-    <select id="catFilter"><option value="">All categories</option>${catOptions}</select>
-    <a href="/upload" class="btn">${xmas ? "🎁 " : ""}Upload</a>
-  </div>
-  <div class="grid" id="grid">Loading…</div>
-  <div class="footer">
-${xmas ? "    🎄 Merry Christmas and thanks for being part of the archive!<br>\n" : ""}    Made and maintained by <a href="https://x.com/ThugGroyper" target="_blank" rel="noopener">@ThugGroyper</a>.<br>
-    For inquiries or to support hosting costs, send a DM on X.
-  </div>
-</div>
-<dialog id="viewer" aria-label="Photo"><img alt=""><button aria-label="Close">✕</button></dialog>
-<dialog id="player" aria-labelledby="playerTitle">
-  <video controls playsinline></video>
-  <div class="player-bar">
-    <div class="player-info"><div id="playerTitle"></div><div id="playerNote"></div></div>
-    <label><input type="checkbox" id="autoplay"> Autoplay</label>
-    <button id="playerPrev">Previous</button>
-    <button id="playerNext">Next</button>
-    <button id="playerClose">Close</button>
-  </div>
-</dialog>
-<dialog id="editor" aria-labelledby="editHeading">
-  <form id="editForm">
-    <h2 id="editHeading">Edit details</h2>
-    <label for="editTitle">Title</label>
-    <input id="editTitle" name="title" required maxlength="300" pattern=".*[^ ].*" title="Add a title">
-    <label for="editTags">Tags</label>
-    <input id="editTags" name="tags" maxlength="500">
-    <label for="editCategory">Category</label>
-    <select id="editCategory" name="category" required>${catOptions}</select>
-    <label for="editCreator">Made by</label>
-    <input id="editCreator" name="creator" maxlength="200">
-    <label for="editDescription">Description</label>
-    <textarea id="editDescription" name="description" rows="3" maxlength="5000"></textarea>
-    <label for="editPassword">Upload password</label>
-    <input id="editPassword" name="password" type="password" required>
-    <p id="editError" role="alert"></p>
-    <button class="btn" type="submit" id="editSave">Save</button>
-    <button class="btn plain" type="button" id="editCancel">Cancel</button>
-  </form>
-</dialog>
-<script>${SHARED_JS}
-let itemsById = {};
-async function load() {
-  try {
-    const res = await fetch('/api/list');
-    const items = await res.json();
-    itemsById = Object.fromEntries(items.map(i => [i.id, i]));
-    const filter = document.getElementById('catFilter').value;
-    const q = (document.getElementById('search').value || '').toLowerCase();
-    const grid = document.getElementById('grid');
-    grid.innerHTML = '';
-    items.filter(i => {
-      if (filter && i.category !== filter) return false;
-      if (q) {
-        const hay = ((i.title || '') + ' ' + (i.tags || '') + ' ' + (i.creator || '') + ' ' + (i.filename || '')).toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
-    }).forEach(i => {
-      const isVideo = /\\.(mp4|m4v|webm|mov)$/i.test(i.filename);
-      let media = '';
-      if (isVideo) {
-        if (i.thumb_key) {
-          media = '<div class="video-thumb" data-id="' + esc(i.id) + '"><img src="/media/' + esc(i.thumb_key) + '" loading="lazy"><div class="play-icon">▶</div></div>';
-        } else {
-          media = '<div class="video-thumb" data-id="' + esc(i.id) + '"><video preload="metadata" muted playsinline src="/media/' + esc(i.r2_key) + '#t=0.001"></video><div class="play-icon">▶</div></div>';
-        }
-      } else {
-        // Small version in the grid; tapping it shows the original full screen
-        media = '<a class="photo" href="/media/' + esc(i.r2_key) + '" target="_blank" rel="noopener"><img src="/media/' + esc(i.thumb_key || i.r2_key) + '" loading="lazy" decoding="async"></a>';
-      }
-      grid.innerHTML += '<div class="card">' + media +
-        '<div class="meta"><div class="cat">' + esc(i.category) + '</div>' +
-        '<div class="filename"><a href="/item/' + encodeURIComponent(i.id) + '">' + esc(i.title || i.filename) + '</a></div>' +
-        '<div class="desc">' + esc(i.description) + '</div>' +
-        '<div class="tags">' + esc(i.tags) + (i.creator ? ' · by ' + esc(i.creator) : '') + '</div>' +
-        '<a class="download" href="/media/' + esc(i.r2_key) + '" download>Download</a>' +
-        '<button class="edit-btn" data-id="' + esc(i.id) + '">Edit</button>' +
-        '<button class="delete-btn" data-id="' + esc(i.id) + '">Delete</button></div></div>';
-    });
-    if (!grid.innerHTML) grid.innerHTML = '<p style="color:#666;grid-column:1/-1">No items yet.</p>';
-  } catch (err) {
-    document.getElementById('grid').innerHTML = '<p style="color:#c41e3a">Failed to load.</p>';
-  }
-}
-document.getElementById('catFilter').onchange = load;
-document.getElementById('search').oninput = load;
-load();
-
-// Edit an item's details. The password stays filled in until the page is reloaded.
-const editor = document.getElementById('editor');
-const editForm = document.getElementById('editForm');
-const editError = document.getElementById('editError');
-let editingId = null;
-document.addEventListener('click', (e) => {
-  if (!e.target.classList.contains('edit-btn')) return;
-  const item = itemsById[e.target.dataset.id];
-  if (!item) return;
-  editingId = item.id;
-  for (const name of ['title', 'tags', 'category', 'creator', 'description']) {
-    editForm.elements[name].value = item[name] || '';
-  }
-  editError.textContent = '';
-  editor.showModal();
-});
-document.getElementById('editCancel').onclick = () => editor.close();
-editForm.onsubmit = async (e) => {
-  e.preventDefault();
-  const save = document.getElementById('editSave');
-  save.disabled = true;
-  editError.textContent = '';
-  try {
-    const res = await fetch('/api/edit', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id: editingId, ...Object.fromEntries(new FormData(editForm)) })
-    });
-    if (!res.ok) { editError.textContent = await res.text(); return; }
-    editor.close();
-    await load();
-  } catch (err) {
-    editError.textContent = 'Could not save. Check your connection and try again.';
-  } finally {
-    save.disabled = false;
-  }
-};
-
-// Tap a photo to see it full screen; tap again, ✕ or Esc closes it
-const viewer = document.getElementById('viewer');
-document.addEventListener('click', (e) => {
-  const link = e.target.closest('.photo');
-  if (!link || e.metaKey || e.ctrlKey || e.shiftKey) return;
-  e.preventDefault();
-  const img = viewer.querySelector('img');
-  img.src = link.querySelector('img').src; // small version while the original loads
-  viewer.showModal();
-  const full = new Image();
-  full.onload = () => { if (viewer.open && viewer.dataset.showing === link.href) img.src = link.href; };
-  viewer.dataset.showing = link.href;
-  full.src = link.href;
-});
-viewer.onclick = () => viewer.close();
-
-// Tap a video to open the player, which carries on through the videos showing
-// in the gallery. It reuses one video element on purpose: iPhones only let a
-// video start by itself, with sound, on an element the viewer already started.
-const player = document.getElementById('player');
-const playerVideo = player.querySelector('video');
-const playerNote = document.getElementById('playerNote');
-const autoplay = document.getElementById('autoplay');
-let queue = [];
-let queueIndex = 0;
-let skipTimer = null;
-
-try { autoplay.checked = localStorage.getItem('autoplay') !== 'off'; } catch (err) { autoplay.checked = true; }
-autoplay.onchange = () => {
-  try { localStorage.setItem('autoplay', autoplay.checked ? 'on' : 'off'); } catch (err) {}
-  if (!autoplay.checked) clearTimeout(skipTimer);
-  showUpNext();
-};
-
-function itemName(item) { return item.title || item.filename; }
-
-function showUpNext() {
-  const next = queue[queueIndex + 1];
-  playerNote.textContent = (queueIndex + 1) + ' of ' + queue.length +
-    (next && autoplay.checked ? ' · Up next: ' + itemName(next) : '');
-}
-
-function playAt(index) {
-  if (!queue[index]) return;
-  clearTimeout(skipTimer);
-  queueIndex = index;
-  const item = queue[index];
-  document.getElementById('playerTitle').textContent = itemName(item);
-  document.getElementById('playerPrev').disabled = index === 0;
-  document.getElementById('playerNext').disabled = index === queue.length - 1;
-  showUpNext();
-  if (item.thumb_key) playerVideo.poster = '/media/' + item.thumb_key;
-  else playerVideo.removeAttribute('poster');
-  playerVideo.src = '/media/' + item.r2_key;
-  const playing = playerVideo.play();
-  if (playing) playing.catch(() => {});
-}
-
-document.addEventListener('click', (e) => {
-  const thumb = e.target.closest('.video-thumb');
-  if (!thumb) return;
-  const ids = Array.from(document.querySelectorAll('.video-thumb')).map(el => el.dataset.id);
-  queue = ids.map(id => itemsById[id]);
-  player.showModal();
-  playAt(ids.indexOf(thumb.dataset.id));
-});
-
-playerVideo.addEventListener('ended', () => {
-  if (player.open && autoplay.checked) playAt(queueIndex + 1);
-});
-playerVideo.addEventListener('error', () => {
-  if (!player.open) return;
-  const skip = autoplay.checked && queueIndex < queue.length - 1;
-  playerNote.textContent = 'This browser cannot play this video.' + (skip ? ' Skipping to the next one…' : '');
-  if (skip) skipTimer = setTimeout(() => playAt(queueIndex + 1), 3000);
-});
-document.getElementById('playerPrev').onclick = () => playAt(queueIndex - 1);
-document.getElementById('playerNext').onclick = () => playAt(queueIndex + 1);
-document.getElementById('playerClose').onclick = () => player.close();
-player.addEventListener('close', () => {
-  clearTimeout(skipTimer);
-  playerVideo.pause();
-  playerVideo.removeAttribute('src'); // stops the download
-  playerVideo.load();
-});
-
-document.addEventListener('click', async (e) => {
-  if (!e.target.classList.contains('delete-btn')) return;
-  const id = e.target.dataset.id;
-  const password = prompt('Admin password to delete:');
-  if (!password) return;
-  const res = await fetch('/api/delete', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ id, password })
-  });
-  if (res.ok) {
-    e.target.closest('.card').remove();
-  } else {
-    alert('Delete failed: ' + await res.text());
-  }
-});
-</script>
-</body>
-</html>`;
-}
-
-function renderUpload(title) {
-  const xmas = isChristmas();
-  const catOptions = CATEGORIES.map(c => "<option>" + c + "</option>").join("");
-  return `<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<title>Upload – ${title}</title>
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='12' fill='%23000'/><ellipse cx='32' cy='40' rx='22' ry='18' fill='%235a8c3a'/><ellipse cx='28' cy='28' rx='8' ry='5' fill='%23fff'/><ellipse cx='42' cy='28' rx='8' ry='5' fill='%23fff'/><circle cx='29' cy='28' r='2.5' fill='%23000'/><circle cx='43' cy='28' r='2.5' fill='%23000'/><path d='M26 36 Q32 42 40 36' stroke='%23c48a5a' stroke-width='3' fill='none' stroke-linecap='round'/><path d='M22 48 Q18 58 26 56' fill='%235a8c3a'/></svg>">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<style>
-  :root { --af-orange: #e85d04; --bg: #0a0a0a; --card: #141414; --text: #f0f0f0; --muted: #888; }
-  * { box-sizing: border-box; }
-  body { background: var(--bg); color: var(--text); font-family: system-ui, -apple-system, sans-serif; margin: 0; line-height: 1.5; }
-  .header { background: linear-gradient(135deg, #1a0a0a 0%, #0a0a0a 100%); border-bottom: 3px solid var(--af-orange); padding: 28px 24px 20px; }
-  .header h1 { margin: 0; font-size: 2rem; font-weight: 800; letter-spacing: -0.02em; }
-  .container { max-width: 560px; margin: 0 auto; padding: 32px 20px; }
-  a { color: var(--af-orange); text-decoration: none; }
-  a:hover { text-decoration: underline; }
-  label { display: block; margin: 16px 0 6px; font-size: 0.9rem; font-weight: 500; }
-  input, select, textarea { width: 100%; background: #1a1a1a; color: var(--text); border: 1px solid #333; padding: 12px; border-radius: 6px; font-size: 1rem; }
-  input:focus, select:focus, textarea:focus { outline: none; border-color: var(--af-orange); }
-  button { background: var(--af-orange); color: #000; border: none; padding: 14px 24px; border-radius: 6px; margin-top: 20px; font-weight: 700; font-size: 1rem; cursor: pointer; width: 100%; }
-  button:hover { filter: brightness(1.08); }
-  #progress { margin-top: 16px; height: 6px; background: #222; border-radius: 3px; overflow: hidden; display: none; }
-  #progressBar { height: 100%; background: var(--af-orange); width: 0%; transition: width 0.2s; }
-  #status { margin-top: 12px; min-height: 1.4em; color: var(--muted); }
-  .footer { margin-top: 40px; padding-top: 20px; text-align: center; color: var(--muted); font-size: 0.9rem; border-top: 1px solid #222; }
-  .footer a { color: var(--af-orange); text-decoration: none; }
-${xmas ? CHRISTMAS_CSS : ""}</style>
-</head>
-<body>
-<div class="header">
-  <h1>${xmas ? "🎁 Put something under the tree" : "Upload"}</h1>
-</div>${xmas ? christmasLights() + christmasSnow() : ""}
-<div class="container">
-  <p><a href="/">← Back to archive</a></p>
-  <p style="background:#1a1a1a; border-left:3px solid var(--af-orange); padding:12px 14px; border-radius:4px; font-size:0.95rem; color:#ccc;">
-    Keep uploads America First related. Admins will delete anything unaffiliated.<br>
-    Leave the password blank to submit for review. Enter the password for instant upload.
-  </p>
-  <form id="form">
-    <label>Password (optional – leave blank for moderation)</label>
-    <input type="password" name="password">
-    <label>Files (select one or more)</label>
-    <input type="file" name="files" required accept="image/*,video/*" multiple>
-    <p id="sizeNote" hidden style="color:#ffb27a; font-size:0.9rem; margin:8px 0 0"></p>
-    <label>Category</label>
-    <select name="category" required><option value="" disabled selected>Choose a category…</option>${catOptions}</select>
-    <label>Title (required – applied to all)</label>
-    <input type="text" name="title" required maxlength="300" pattern=".*[^ ].*" title="Add a title" placeholder="Short title for the video or edit">
-    <label>Made by (optional – applied to all)</label>
-    <input type="text" name="creator" placeholder="Username or name">
-    <label>Tags (optional – applied to all)</label>
-    <input type="text" name="tags" placeholder="nick, debate, meme">
-    <label>Description (optional – applied to all)</label>
-    <textarea name="description" rows="3"></textarea>
-    <button type="submit">Upload</button>
-  </form>
-  <div id="progress"><div id="progressBar"></div></div>
-  <p id="status"></p>
-  <div class="footer">
-${xmas ? "    🎄 Merry Christmas and thanks for being part of the archive!<br>\n" : ""}    Made and maintained by <a href="https://x.com/ThugGroyper" target="_blank" rel="noopener">@ThugGroyper</a>.<br>
-    For inquiries or to support hosting costs, send a DM on X.
-  </div>
-</div>
-<script>${THUMB_JS}
-document.querySelector('input[name=files]').onchange = (e) => {
-  const big = Array.from(e.target.files).filter(f => VIDEO_NAME.test(f.name) && f.size > 100 * 1024 * 1024);
-  const note = document.getElementById('sizeNote');
-  note.hidden = !big.length;
-  note.textContent = big.map(f => f.name + ' is ' + Math.round(f.size / 1048576) + ' MB').join(', ') +
-    '. That is fine, and it is stored at full quality. The upload may just take a while.';
-};
-document.getElementById('form').onsubmit = async (e) => {
-  e.preventDefault();
-  const status = document.getElementById('status');
-  const progress = document.getElementById('progress');
-  const progressBar = document.getElementById('progressBar');
-  const form = e.target;
-  const files = Array.from(form.files.files);
-  const password = form.password.value;
-  const category = form.category.value;
-  const tags = form.tags.value;
-  const description = form.description.value;
-  const title = form.title.value;
-  const creator = form.creator.value;
-
-  if (!files.length) return;
-
-  progress.style.display = 'block';
-  let completed = 0;
-
-  for (const file of files) {
-    status.textContent = 'Uploading ' + file.name + ' (' + (completed + 1) + '/' + files.length + ')…';
-    progressBar.style.width = Math.round((completed / files.length) * 100) + '%';
-
-    status.textContent = 'Creating thumbnail for ' + file.name + '…';
-    const localUrl = URL.createObjectURL(file);
-    const thumbBlob = await generateThumb(localUrl, file.name);
-    URL.revokeObjectURL(localUrl);
-    status.textContent = 'Uploading ' + file.name + ' (' + (completed + 1) + '/' + files.length + ')…';
-
-    const fd = new FormData();
-    fd.append('password', password);
-    fd.append('file', file);
-    fd.append('category', category);
-    fd.append('tags', tags);
-    fd.append('description', description);
-    fd.append('title', title);
-    fd.append('creator', creator);
-    if (thumbBlob) fd.append('thumb', thumbBlob, 'thumb.jpg');
-
-    if (file.size > 50 * 1024 * 1024) {
-      const ok = await uploadMultipart(file, password, category, tags, description, title, creator, thumbBlob, status, progressBar);
-      if (!ok) return;
-    } else {
-      const res = await fetch('/api/upload', { method: 'POST', body: fd });
-      if (!res.ok) {
-        status.textContent = 'Failed on ' + file.name + ': ' + await res.text();
-        return;
-      }
-    }
-    completed++;
-  }
-
-  status.textContent = 'All ' + files.length + ' files uploaded!${xmas ? " Merry Christmas! 🎄" : ""}';
-  progressBar.style.width = '100%';
-  form.reset();
-  setTimeout(() => { progress.style.display = 'none'; }, 2500);
-};
-
-async function uploadMultipart(file, password, category, tags, description, title, creator, thumbBlob, status, progressBar) {
-  const startFd = new FormData();
-  startFd.append('password', password);
-  startFd.append('filename', file.name);
-  startFd.append('size', file.size);
-  startFd.append('category', category);
-  startFd.append('tags', tags);
-  startFd.append('description', description);
-  startFd.append('title', title);
-  startFd.append('creator', creator);
-
-  const startRes = await fetch('/api/multipart/start', { method: 'POST', body: startFd });
-  if (!startRes.ok) { status.textContent = 'Failed to start ' + file.name + ': ' + await startRes.text(); return false; }
-  const { uploadId, key, id, filename } = await startRes.json();
-
-  const chunkSize = 10 * 1024 * 1024;
-  const parts = [];
-  let uploaded = 0;
-
-  for (let partNumber = 1; uploaded < file.size; partNumber++) {
-    const start = uploaded;
-    const end = Math.min(start + chunkSize, file.size);
-    const chunk = file.slice(start, end);
-
-    const partRes = await fetch('/api/multipart/part?key=' + encodeURIComponent(key) + '&uploadId=' + uploadId + '&partNumber=' + partNumber, {
-      method: 'PUT',
-      body: chunk,
-    });
-    if (!partRes.ok) { status.textContent = 'Part failed on ' + file.name; return false; }
-    const part = await partRes.json();
-    parts.push({ partNumber, etag: part.etag });
-    uploaded = end;
-  }
-
-  const completeFd = new FormData();
-  completeFd.append('data', JSON.stringify({ key, uploadId, parts, id, filename, category, tags, description, title, creator }));
-  if (thumbBlob) completeFd.append('thumb', thumbBlob, 'thumb.jpg');
-  const completeRes = await fetch('/api/multipart/complete', { method: 'POST', body: completeFd });
-
-  if (!completeRes.ok) { status.textContent = 'Failed to complete ' + file.name; return false; }
-  return true;
-}
 </script>
 </body>
 </html>`;
