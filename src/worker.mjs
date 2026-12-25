@@ -1,3 +1,5 @@
+import { catalog } from "./catalog.mjs";
+
 const CATEGORIES = ["Edits", "Memes", "Photos", "Clips"];
 
 // Christmas look: "auto" shows it all December (US Eastern time) and removes it
@@ -170,6 +172,8 @@ export default {
         headers: { "Content-Type": "text/html; charset=utf-8" },
       });
     }
+
+    if (path === "/api/catalog" && request.method === "GET") return catalog(url, env);
 
     if (path === "/api/list") {
       return handleList(env);

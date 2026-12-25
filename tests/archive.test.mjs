@@ -56,3 +56,31 @@ test('video seeking reads a byte range from the existing object key',async()=>{
   assert.equal(r.headers.get('Content-Range'),'bytes 1-3/6')
   assert.deepEqual([...new Uint8Array(await r.arrayBuffer())],[1,2,3])
 })
+test('new catalog pages through all approved records, including tied timestamps',async()=>{
+  const get=fixture()
+  let offset=0,ids=[]
+  do {
+    const page=await (await get('/api/catalog?offset='+offset)).json()
+    assert.ok(page.items.length<=48)
+    ids.push(...page.items.map(x=>x.id))
+    offset=page.nextOffset
+  }while(offset!==null&&ids.length<400)
+  assert.equal(ids.length,327)
+  assert.equal(new Set(ids).size,327)
+  assert.ok(ids.includes('id0')&&!ids.includes('id327'))
+})
+test('search finds older clips and preserves links without returning original filenames',async()=>{
+  const get=fixture()
+  const {items}=await (await get('/api/catalog?q=cLiP+0&category=Clips')).json()
+  assert.equal(items.length,1)
+  assert.equal(items[0].media,'/media/file0.mp4')
+  assert.equal(items[0].url,'/item/id0')
+  assert.equal(items[0].thumbnail,'/media/thumb0.jpg')
+  assert.ok(!('filename' in items[0]))
+  assert.deepEqual((await (await get('/api/catalog?category=Photos')).json()).items,[])
+})
+test('catalog caps page size and rejects invalid offsets',async()=>{
+  const get=fixture()
+  for(const query of ['limit=101','offset=-1','limit=2.5'])
+    assert.equal((await get('/api/catalog?'+query)).status,400)
+})
