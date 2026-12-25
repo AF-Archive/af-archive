@@ -18,10 +18,13 @@ export async function catalog(url,env){
     args.push(search)
   }
   const {results}=await env.DB.prepare(`
-    SELECT id, category, tags, description, title, creator, uploaded_at, r2_key, thumb_key
+    SELECT id, category, tags, description, title, creator, uploaded_at, r2_key, thumb_key,
+      (SELECT count(*) FROM hearts WHERE media_id=media.id) AS likes,
+      (SELECT count(*) FROM comments WHERE media_id=media.id) AS replies,
+      (SELECT count(*) FROM hearts WHERE media_id=media.id AND created_at>=?) AS recent
     FROM media WHERE ${clauses.join(' AND ')}
     ORDER BY uploaded_at DESC, id DESC LIMIT ? OFFSET ?
-  `).bind(...args,limit+1,offset).all()
+  `).bind(Date.now()-7*86400000,...args,limit+1,offset).all()
   const items=results.slice(0,limit).map(({r2_key,thumb_key,...details})=>({
     ...details,
     url:'/item/'+encodeURIComponent(details.id),

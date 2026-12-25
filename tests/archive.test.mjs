@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
@@ -10,6 +11,7 @@ function fixture(){
   db.exec(`CREATE TABLE media(id TEXT PRIMARY KEY,filename TEXT,r2_key TEXT,category TEXT,
     tags TEXT, description TEXT,title TEXT,creator TEXT,uploaded_at INTEGER,
     approved INTEGER,thumb_key TEXT)`)
+db.exec(readFileSync('migrations/001-community.sql','utf8'))
   const insert=db.prepare('INSERT INTO media VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
   for(let i=0;i<328;i++)insert.run('id'+i,'original.mp4','file'+i+'.mp4','Clips',
     'sample','', 'Clip '+i,'Test author',Math.floor(i/2),i===327?0:1,'thumb'+i+'.jpg')

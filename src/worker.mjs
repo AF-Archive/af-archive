@@ -1,3 +1,5 @@
+import { manageKeys, uploader } from './contributors.mjs'
+import { community } from './community.mjs'
 import { gallery } from './gallery.mjs'
 import { catalog } from "./catalog.mjs";
 
@@ -179,7 +181,18 @@ export default {
       });
     }
 
-    if (path === "/api/catalog" && request.method === "GET") return catalog(url, env);
+    if (path === "/api/contributors" && request.method === "POST") return manageKeys(request,env,checkPassword)
+    if (path.startsWith('/api/community/')) {
+      return community(request,env,async (action,password)=>{
+        if(action==='admin')return checkPassword(request,env,password,env.ADMIN_PASSWORD)
+        await prepareTables(env)
+        const key='community:'+action+':'+await rateKey(request,env)
+        const cap=action==='heart'?120:action==='submit'?6:30
+        const delay=await takeFromLimit(env,key,1,cap,15*MINUTE)
+        return delay?tooMany('Please try again later.',delay):null
+      })
+    }
+    if (path === "/api/catalog"  && request.method === "GET") return catalog(url, env);
 
     if (path === "/api/list") {
       return handleList(env);
@@ -251,11 +264,8 @@ async function handleUpload(request, env) {
   }
   const form = await request.formData();
   const password = form.get("password") || "";
-  const isTrusted = password !== "";
-  if (isTrusted) {
-    const denied = await checkPassword(request, env, password, env.UPLOAD_PASSWORD);
-    if (denied) return denied;
-  }
+  const {trusted:isTrusted,denied,contributor}=await uploader(request,env,password,checkPassword)
+  if (denied) return denied
 
   const file = form.get("file");
   const category = form.get("category") || "";
@@ -287,7 +297,9 @@ async function handleUpload(request, env) {
 
   const thumbKey = await saveThumb(env, id, thumb);
 
-  const approved = isTrusted ? 1 : 0;
+  const approved = contributor
+    ? Number(!!await env.DB.prepare("SELECT 1 FROM contributor_keys WHERE id=? AND revoked_at IS NULL").bind(contributor).first())
+    : Number(isTrusted);
   await env.DB.prepare(
     "INSERT INTO media (id, filename, r2_key, category, tags, description, title, creator, uploaded_at, approved, thumb_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
   )
@@ -300,11 +312,8 @@ async function handleUpload(request, env) {
 async function handleMultipartStart(request, env) {
   const form = await request.formData();
   const password = form.get("password") || "";
-  const isTrusted = password !== "";
-  if (isTrusted) {
-    const denied = await checkPassword(request, env, password, env.UPLOAD_PASSWORD);
-    if (denied) return denied;
-  }
+  const {trusted:isTrusted,denied,contributor}=await uploader(request,env,password,checkPassword)
+  if (denied) return denied
 
   const size = Number(form.get("size"));
   const filename = form.get("filename");
@@ -337,8 +346,12 @@ async function handleMultipartStart(request, env) {
 
 // Remembered so the parts can't add up to more than was allowed here
   await env.DB.prepare("INSERT INTO uploads (r2_key, upload_id, size, trusted, created_at) VALUES (?, ?, ?, ?, ?)")
-    .bind(r2Key, multipart.uploadId, size, isTrusted ? 1 : 0, Date.now())
+    .bind(r2Key, multipart.uploadId, size, isTrusted && !contributor ? 1 : 0, Date.now())
     .run();
+  if (contributor) {
+    await env.DB.prepare("DELETE FROM multipart_contributors WHERE created_at < ?").bind(Date.now()-7*DAY).run()
+    await env.DB.prepare("INSERT INTO multipart_contributors VALUES (?,?,?)").bind(r2Key,contributor,Date.now()).run()
+  }
 
   return Response.json({
     uploadId: multipart.uploadId,
@@ -402,13 +415,16 @@ async function handleMultipartComplete(request, env) {
 
   const thumbKey = await saveThumb(env, id, thumb);
 
-  const approved = upload.trusted;
+  // Revoked contributors' in-flight files go through review instead.
+  const active = await env.DB.prepare("SELECT 1 FROM multipart_contributors p JOIN contributor_keys c ON c.id=p.contributor_id WHERE p.r2_key=? AND c.revoked_at IS NULL").bind(key).first()
+  const approved = Number(!!active || (upload.trusted === 1 && env.ALLOW_LEGACY_UPLOAD === "yes"));
   await env.DB.prepare(
     "INSERT INTO media (id, filename, r2_key, category, tags, description, title, creator, uploaded_at, approved, thumb_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
   )
     .bind(id, key, key, category, clip(tags, 500), clip(description, 5000), clip(title, 300).trim(), clip(creator, 200), Date.now(), approved, thumbKey)
     .run();
 
+  await env.DB.prepare("DELETE FROM multipart_contributors WHERE r2_key=?").bind(key).run()
   await env.DB.prepare("DELETE FROM uploads WHERE r2_key = ?").bind(key).run();
 
   return Response.json({ ok: true, id, approved });
@@ -432,7 +448,7 @@ async function handleDelete(request, env) {
   return Response.json({ ok: true });
 }
 
-// Changes an item's details. Works with the upload or the admin password.
+// Changes an item's details. Requires the admin password.
 async function handleEdit(request, env) {
   const data = await request.json();
   const denied = await checkPassword(request, env, data.password, env.ADMIN_PASSWORD);
@@ -853,7 +869,7 @@ function renderAdmin(title) {
 <button onclick="loadPending()">Load pending</button>
 <button id="missingBtn" onclick="generateMissing()">Generate missing thumbnails</button>
 <p id="missingStatus"></p>
-<div id="list"></div>
+<button id="keys">Contributor keys</button><div id="keyList"></div><button id="moderate">Review comments and links</button><div id="community"></div><script defer src="/moderate.js"></script><div id="list"></div><h2>Published media</h2><input id="lookup" aria-label="Search published media" maxlength="160"><button id="searchMedia">Search</button><div id="published"></div>
 <script>${SHARED_JS}${THUMB_JS}
 async function generateMissing() {
   const password = document.getElementById('pw').value;
