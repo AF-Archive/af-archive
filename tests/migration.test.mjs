@@ -10,7 +10,7 @@ const schema=readFileSync('tests/local.sql','utf8')
 function populate(){
   const db=new DatabaseSync(':memory:')
   db.exec(schema)
-  const create=db.prepare('INSERT INTO media VALUES(?,?,?,?,?,?,?,?,?,?,?)')
+  const create=db.prepare('INSERT INTO media(id,filename,r2_key,category,tags,description,title,creator,uploaded_at,approved,thumb_key) VALUES(?,?,?,?,?,?,?,?,?,?,?)')
   for(let n=0;n<3000;n++){
     const id='original-'+n
     create.run(id,'legacy '+n+'.mp4',id+'.mp4','Clips','fixture',null,'Test '+n,'Guest',Math.floor(n/5),n%10?1:0,n%4?id+'-thumb.jpg':null)

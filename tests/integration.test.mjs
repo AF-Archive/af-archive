@@ -6,8 +6,7 @@ import {createContext,runInContext} from 'node:vm'
 import worker from '../src/worker.mjs'
 
 const db=new DatabaseSync(':memory:')
-db.exec(`CREATE TABLE media(id TEXT PRIMARY KEY, filename TEXT, r2_key TEXT, category TEXT,
-  tags TEXT, description TEXT, title TEXT, creator TEXT, uploaded_at INTEGER, approved INTEGER, thumb_key TEXT)`)
+db.exec(readFileSync('tests/local.sql','utf8'))
 db.exec(readFileSync('migrations/001-community.sql','utf8'))
 const objects=new Map()
 const env={
