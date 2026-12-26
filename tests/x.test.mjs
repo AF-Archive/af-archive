@@ -225,7 +225,7 @@ test('comment plus tag on a video publishes once, clean reply and visible opt-ou
 })
 test('category priority, title hygiene, photo and GIF detection',async()=>{
  for(const [type,text,caption,category] of [
- ['video','This edit is incredible','Summer #meme','Edits'],['video','clip','Summer #AFEdit','Clips'],
+ ['video','','My first edit. Summer','Edits'],['video','','Edit: correction','Clips'],['video','','Edit this video','Clips'],['video','This edit is incredible','Summer #meme','Edits'],['video','clip','Summer #AFEdit','Clips'],
  ['video','','Summer #FanEdit','Edits'],['video','#meme','Summer','Memes'],
  ['photo','','Summer','Photos'],['photo','meme','Summer','Memes'],['animated_gif','','Summer','GIFs']]){
   const {e,tick,db,rows,api,posts}=fixture(type)
@@ -233,7 +233,7 @@ test('category priority, title hygiene, photo and GIF detection',async()=>{
   await tick()
   await xTick(e,async(...a)=>{const r=await api(...a);if(r.includes)r.data.text=caption+' https://t.co/a';return r})
   const row=db.prepare('SELECT * FROM media').get()
-  assert.equal(row.category,category);assert.equal(row.title,'Summer');assert.equal(posts.length,1)
+  assert.equal(row.category,category);assert.equal(row.title,caption.split(' #')[0]);assert.equal(posts.length,1)
   await tick();assert.equal(posts.length,1)
  }
 })

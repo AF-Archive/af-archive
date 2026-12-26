@@ -96,7 +96,8 @@ function classify(kind,comment,caption){
   function hint(s,original){
     const raw=String(s||'').replace(/https?:\/\/\S+|@\w+/gi,' ')
     const tag=raw.match(/#(?:af|fan)?(edit|meme|clip)s?\b/i)?.[1]
-    const word=tag||(!original&&raw.match(/\b(edit|meme|clip)s?\b/i)?.[1])
+    const label=original&&raw.trim().match(/^(?:(?:my|our|a|an)\s+)?(?:(?:first|new|latest|fan|af|video)\s+)*(edit|meme|clip)\b(?!\s+(?:this|the|that|out)\b)(?!:)/i)?.[1]
+    const word=tag||label||(!original&&raw.match(/\b(edit|meme|clip)s?\b/i)?.[1])
     if(!word)return ''
     if(/^meme$/i.test(word))return 'Memes'
     if(kind==='video')return /^edit$/i.test(word)?'Edits':'Clips'
