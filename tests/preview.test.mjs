@@ -7,7 +7,7 @@ import {DatabaseSync} from 'node:sqlite'
 const code=buildPreview()
 const {default:preview}=await import('data:text/javascript;base64,'+Buffer.from(code).toString('base64'))
 const origin='https://af-archive-preview.test.workers.dev'
-const headers={Authorization:'Basic '+btoa('preview:private-demo')}
+let headers={}
 const config={
   PREVIEW_PASSWORD:'private-demo',ADMIN_PASSWORD:'admin-demo',RATE_SECRET:'test',
   PREVIEW_DB:{prepare(){return {first(){return {ready:1}}}}},
@@ -17,6 +17,25 @@ function request(path='/',overrides={},opts={}){
   return preview.fetch(new Request(new URL(path,origin),{headers,...opts}),{...config,...overrides},{})
 }
 
+function login(password,source=origin){
+  return request('/admin',{},{method:'POST',headers:{Origin:source},body:new URLSearchParams({preview:password})})
+}
+const session=await login(config.PREVIEW_PASSWORD)
+headers={Cookie:session.headers.get('Set-Cookie').split(';')[0]}
+test('preview sign-in uses a private cookie and never opens browser authentication',async()=>{
+  assert.equal(session.status,303)
+  assert.equal(session.headers.get('Location'),'/admin')
+  assert.match(session.headers.get('Set-Cookie'),/Secure; HttpOnly; SameSite=Strict/)
+  assert.ok(!headers.Cookie.includes(config.PREVIEW_PASSWORD))
+  assert.equal((await login(config.ADMIN_PASSWORD)).status,403)
+  assert.equal((await login(config.PREVIEW_PASSWORD,'https://example.org')).status,404)
+  const form=await request('/admin',{},{headers:{}})
+  assert.match(await form.text(),/Preview password/)
+  const admin=await request('/admin')
+  assert.match(await admin.text(),/PRIVATE PREVIEW/)
+  assert.equal((await request('/',{PREVIEW_PASSWORD:'changed'})).status,401)
+  assert.equal((await request('/',{},{headers:{Cookie:headers.Cookie+'0'}})).status,401)
+})
 test('preview rejects live hosts, production bindings, absent secrets and missing markers',async()=>{
   for(const host of ['https://afarchive.com','https://www.afarchive.com','https://af-archive.test.workers.dev','https://af-archive-preview.test.workers.dev.example.org']){
     assert.equal((await request(host)).status,404)
@@ -31,6 +50,7 @@ test('no preview HTML, API, scripts or art is served without authentication',asy
   for(const path of ['/','/api/catalog','/admin','/gallery.js','/desktop.jpg','/media/example.mp4']){
     const r=await request(path,{},{headers:{}})
     assert.equal(r.status,401)
+    assert.equal(r.headers.has('WWW-Authenticate'),false)
     assert.equal(r.headers.get('Cache-Control'),'no-store')
   }
 })

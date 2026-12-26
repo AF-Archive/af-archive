@@ -857,8 +857,9 @@ function renderAdmin(title) {
 </head>
 <body>
 <h1>Moderation</h1>
+${title==='AF Archive preview'?'<p style="color:#ff9c82">PRIVATE PREVIEW · Test media only</p><p>Enter your separate admin password (ADMIN_PASSWORD) to review uploads.</p>':''}
 <p><a href="/" style="color:var(--af-orange)">← Back</a></p>
-<input type="password" id="pw" placeholder="Admin password">
+<input type="password" id="pw" autocomplete="off" placeholder="Admin password">
 <button onclick="loadPending()">Load pending</button>
 <button id="missingBtn" onclick="generateMissing()">Generate missing thumbnails</button>
 <p id="missingStatus"></p>
@@ -903,14 +904,21 @@ async function generateMissing() {
 
 async function loadPending() {
   const password = document.getElementById('pw').value;
+  const list = document.getElementById('list');
+  document.getElementById('cleanupStatus').textContent='';
+  if(!password){list.textContent='Enter your admin password first.';return}
+  list.textContent='Loading pending uploads…';
   const res = await fetch('/api/pending', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ password })
   });
-  if (!res.ok) { alert(await res.text()); return; }
+  if (!res.ok) {
+    const message=await res.text();
+    list.textContent=message==='Wrong password'?'Admin password did not match. Use ADMIN_PASSWORD.':message.slice(0,180);
+    return;
+  }
   const items = await res.json();
-  const list = document.getElementById('list');
   list.innerHTML = items.length ? '' : '<p>No pending uploads.</p>';
   items.forEach(i => {
     const isVideo = /\\.(mp4|m4v|webm|mov)$/i.test(i.filename);
