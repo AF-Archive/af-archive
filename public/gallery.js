@@ -59,7 +59,8 @@ function thumb(x){return '<button class=thumb data-act=open data-id="'+x.i+'" ar
 function paint(){
 let tabs=(arr,mobile)=>arr.map(t=>'<button class="'+(t==tab?'on':'')+'" data-tab="'+t+'">'+(mobile?icon(({Library:'grid',Swipe:'swipe',Links:'link',Saved:'save',Upload:'upload'})[t]):'')+t+(!mobile&&t=='Upload'?' ↑':'')+'</button>').join('')
 $('nav').innerHTML=tabs(['Library','Collections','Saved','Links','Upload']);$('footer').innerHTML=tabs(['Library','Swipe','Saved','Links','Upload'],true)
-$('.stats').innerHTML='<span>'+items.length+' FILES</span><span>'+items.filter(x=>x.d).length+' VIDEOS</span><span>'+new Set(items.map(x=>x.author)).size+' CREATORS</span>'
+const stat=(count,label)=>'<span>'+count+' '+label+(count===1?'':'S')+'</span>'
+$('.stats').innerHTML=stat(items.length,'FILE')+stat(items.filter(x=>x.d).length,'VIDEO')+stat(new Set(items.map(x=>x.author)).size,'CREATOR')
 for(let [key,arr,val] of [['cats',['All','Clips','Edits','Photos','Memes','GIFs'],cat],['sort',['Hot','New','Top','Random'],sort],['views',['grid','list'],view]])$('.'+key).innerHTML=arr.map(v=>'<button data-'+key+'="'+v+'" aria-label="'+v+'" aria-pressed="'+(v==val)+'" class="'+(v==val?'on':'')+'">'+(key=='views'?icon(v):v)+'</button>').join('')
 results=items.filter(x=>(tab!='Saved'||x.s.save)&&(!collection||x.group==collection)&&(cat=='All'||cat==x.cat)&&q.value.toLowerCase().trim().split(/\s+/).every(w=>[x.title,x.group,x.author,x.cat,x.ext,x.tags,x.description].join(' ').toLowerCase().includes(w)))
 if(sort==='Hot')results.sort((a,b)=>b.recent-a.recent)

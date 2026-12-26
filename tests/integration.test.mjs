@@ -257,3 +257,11 @@ test('the owner upload password cannot be the admin password',async()=>{
   try{assert.equal((await post('upload',form(env.ADMIN_PASSWORD))).status,401)}
   finally{env.UPLOAD_PASSWORD=previous}
 })
+
+test('library counters handle one creator across multiple media types',()=>{
+  const {run}=client()
+  run(`items=['mp4','jpg'].map((ext,i)=>mapItem({id:i,media:'/media/'+i+'.'+ext,title:'Test',creator:'Preview Studio',category:'Clips'},i));paint()`)
+  assert.equal(run("$('.stats').innerHTML"),'<span>2 FILES</span><span>1 VIDEO</span><span>1 CREATOR</span>')
+  run('items.shift();paint()')
+  assert.equal(run("$('.stats').innerHTML"),'<span>1 FILE</span><span>0 VIDEOS</span><span>1 CREATOR</span>')
+})
