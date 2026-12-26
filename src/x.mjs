@@ -87,7 +87,7 @@ async function reserve(e,n){
 async function ingest(e,t,me,api){
   if(!id(t.id)||!id(t.author_id)||t.author_id===me)return
   const uid=t.author_id
-  const text=t.text.replace(/@TheAFArchive\b/gi,'').replace(/https:\/\/t\.co\/\w+/g,'').trim()
+  const text=t.text.replace(/^(?:@[A-Za-z0-9_]{1,15}\s+)+/,'').replace(/@TheAFArchive\b/gi,'').replace(/https:\/\/t\.co\/\w+/g,'').trim()
   if(/\b(stop|unsubscribe|opt[ -]?out)\b/i.test(text)){
     await sql(e,'INSERT OR IGNORE INTO x_stop VALUES(?)',uid).run()
     return
@@ -96,7 +96,7 @@ async function ingest(e,t,me,api){
   const refs=t.referenced_tweets||t.referenced_posts||[]
   if(refs.some(r=>r.type==='retweeted'))return
   const source=t.attachments?.media_keys?.length?t.id:(refs.find(r=>r.type==='quoted')||refs.find(r=>r.type==='replied_to'))?.id
-  if(!id(source)||await sql(e,'SELECT 1 FROM x_queue WHERE source=? OR mention=?',source,t.id).first())return
+  if(!id(source))return 'no source';if(await sql(e,'SELECT 1 FROM x_queue WHERE source=? OR mention=?',source,t.id).first())return
   await reserve(e,35)
   let r
   try{r=await api(e,'tweets/'+source,{expansions:'attachments.media_keys,author_id','user.fields':'protected','media.fields':'type,duration_ms','tweet.fields':'possibly_sensitive,author_id,attachments'})}catch(err){
@@ -107,7 +107,7 @@ async function ingest(e,t,me,api){
   if(!r.includes.media?.some(m=>r.data.attachments?.media_keys?.includes(m.media_key)&&
     (m.type==='photo'||m.type==='animated_gif'||(m.type==='video'&&m.duration_ms>0&&m.duration_ms<=600000))))return
   await sql(e,'INSERT OR IGNORE INTO x_queue(source,mention,uid,ticket,created,sent) VALUES(?,?,?,?,?,?)',
-    source,t.id,uid,crypto.randomUUID(),Date.now(),e.X_MODE==='live'?'waiting':'off').run()
+    source,t.id,uid,crypto.randomUUID(),Date.now(),e.X_MODE==='live'?'waiting':'off').run();return 'queued'
 }
 export async function xTick(e,api=requestX){
   if(!['live','review'].includes(e.X_MODE)||!e.DB||e.PREVIEW_DB||!e.MEDIA||(api===requestX&&!ready(e)))return
@@ -137,26 +137,26 @@ export async function xTick(e,api=requestX){
     }
     let start=await get(e,'start')
     if(!start){await set(e,'start',new Date(now).toISOString().slice(0,19)+'Z');return}
-    const since=await get(e,'since'),page=await get(e,'page')
-    const params={'tweet.fields':'author_id,attachments,created_at',expansions:'referenced_posts',max_results:'10',
+    const since=await get(e,'since2'),page=await get(e,'page2')
+    const params={'tweet.fields':'author_id,attachments,created_at,referenced_tweets',expansions:'referenced_tweets.id',max_results:'10',
       ...(since?{since_id:since}:{start_time:start}),...(page?{pagination_token:page}:{})}
     await reserve(e,150)
     let r
     try{r=await api(e,'users/'+me+'/mentions',params)}
     catch(err){
       if(err.message!=='X HTTP 400')throw err
-      params.expansions='referenced_tweets.id'
+      delete params['tweet.fields'];params['post.fields']='author_id,attachments,created_at';params.expansions='referenced_posts'
       r=await api(e,'users/'+me+'/mentions',params)
     }
     if(!Number.isInteger(r.meta?.result_count))throw Error('Incomplete mention response')
     const rows=r.data||[]
     await sql(e,'UPDATE x_state SET v=v-? WHERE k=?',150-rows.length*15,month()).run()
     if(!page&&rows.length)await set(e,'newest',rows[0].id)
-    for(const t of rows)await ingest(e,t,me,api)
-    if(r.meta.next_token){await set(e,'page',r.meta.next_token);return}
+    for(const t of rows)await set(e,'result2',await ingest(e,t,me,api)||'filtered')
+    if(rows.length&&r.meta.next_token){await set(e,'page2',r.meta.next_token);await set(e,'last',new Date().toISOString());return}
     const newest=await get(e,'newest')
-    if(id(newest))await set(e,'since',newest)
-    await set(e,'page','')
+    if(id(newest))await set(e,'since2',newest)
+    await set(e,'page2','')
     if(e.X_MODE==='live'){
       const pending=await sql(e,`SELECT * FROM x_queue WHERE sent='waiting' AND status!='rejected'
         AND uid NOT IN(SELECT uid FROM x_stop) AND created>? ORDER BY created LIMIT 5`,now-86400000).all()

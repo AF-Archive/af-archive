@@ -113,3 +113,26 @@ test('OAuth callback requires PKCE cookie and state, encrypts tokens, refreshes,
  await xTick(e)
  assert.equal(calls,2)
 })
+test('X reply includes author handles, cursor replay and final empty page',async()=>{
+ const {e,tick,api,rows,db,posts}=fixture()
+ e.X_MODE='review'
+ await tick()
+ rows[0].text='@VideoCreator @TheAFArchive'
+ rows[0].referenced_tweets=rows[0].referenced_posts
+ delete rows[0].referenced_posts
+ db.exec("INSERT INTO x_state VALUES ('since','101'),('page','stale')")
+ await xTick(e,async(...args)=>{
+  const result=await api(...args)
+  if(args[1].endsWith('/mentions')){
+   assert.match(args[2]['tweet.fields'],/referenced_tweets/)
+   assert.equal(args[2].pagination_token,undefined)
+   result.meta.next_token='next'
+  }
+  return result
+ })
+ assert.equal(db.prepare('SELECT count(*) n FROM x_queue').get().n,1)
+ rows.length=0
+ await tick()
+ assert.equal(db.prepare("SELECT v FROM x_state WHERE k='since2'").get().v,'100')
+ assert.equal(posts.length,0)
+})
