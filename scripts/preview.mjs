@@ -11,7 +11,7 @@ function isolate(file){
   return 'const {'+names+'}=(()=>{\n'+source.replace(/^export /gm,'')+'\nreturn {'+names+'}\n})()'
 }
 
-export function buildPreview(){
+export function bundleArchive(){
   const worker=read('src/worker.mjs')
     .replace(/^import \{[^\n]*\} from ['"]\.\/([\w-]+\.mjs)['"];?$/gm,(_,file)=>isolate(file))
     .replace('export default {','const archive={')
@@ -24,7 +24,11 @@ export function buildPreview(){
     const bytes=readFileSync(new URL('../public/'+file,import.meta.url))
     resources['/'+file]={type,body:bytes.toString('base64')}
   }
-  return worker+'\nconst resources='+JSON.stringify(resources)+'\nexport default {fetch:'+previewFetch.toString()+'}\n'
+  return worker+'\nconst resources='+JSON.stringify(resources)+'\n'
+}
+
+export function buildPreview(){
+  return bundleArchive()+'export default {fetch:'+previewFetch.toString()+'}\n'
 }
 
 async function previewFetch(request,env,ctx){
