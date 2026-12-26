@@ -212,31 +212,98 @@ export async function xRoute(req,e,auth){
 export function xPanel(){
   return `<button id="xLoad">X submissions</button><button id="xConnect">Connect X</button><div id="xBox" aria-live="polite"></div>
 <script>
-async function xReview(action='list',ticket='',item=''){
-  const box=document.getElementById('xBox')
-  const password=document.getElementById('pw').value
-  if(!password){box.textContent='Enter your admin password first.';return}
-  const response=await fetch('/api/x-review',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password,action,ticket,item})})
-  if(response.status===409&&action==='connect'){box.textContent='Configure X secrets and review mode first.';return}
-  if(!response.ok){box.textContent=response.status===400?'Choose a published archive item.':'Could not load submissions. Check your password and refresh.';return}
-  const data=await response.json()
+async function xReview(action='list',ticket='',item='',notice){
+  const box=document.getElementById('xBox'), password=document.getElementById('pw').value
+  const say=message=>{(notice||box).textContent=message}
+  if(!password)return say('Enter your admin password first.')
+  if(action==='approve'&&!item.trim())return say('Choose a published item first.')
+  let data
+  try{
+    const res=await fetch('/api/x-review',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password,action,ticket,item})})
+    if(res.status===400)return say('No published item found. Check the link or publish the file first.')
+    if(res.status===409)return say(action==='connect'?'Configure X secrets first.':'Already reviewed. Refresh X submissions.')
+    if(!res.ok)throw Error()
+    data=await res.json()
+  }catch{return say('Could not confirm the change. Check your password and reload X submissions.')}
   if(data.authorize){location.assign(data.authorize);return}
   box.textContent='@TheAFArchive · '+(data.connected?'connected':'disconnected')+' · '+data.mode+' · Last check: '+(data.last||'none')+' · Estimated budget used: $'+data.reserved.toFixed(3)+' / $5 · '+(data.error||'')
-  if(!data.results.length)box.append(' No pending X submissions.')
-  for(const row of data.results){
-    const div=document.createElement('div'),a=document.createElement('a'),input=document.createElement('input')
-    div.className='item'
-    a.href='https://x.com/i/status/'+row.source;a.target='_blank';a.rel='noopener noreferrer';a.style.color='#ff625c'
-    a.textContent='View original post ↗'
-    input.placeholder='Published item URL or ID'
-    div.append(a,' · Reply: '+row.sent,document.createElement('br'),input)
-    for(const action of ['approve','reject']){
-      const btn=document.createElement('button')
-      btn.textContent=action==='approve'?'Approve and link':'Reject'
-      btn.onclick=()=>{if(confirm(action==='approve'?'Link this authorized, published item to the submission?':'Reject this submission?'))xReview(action,row.ticket,input.value)}
-      div.append(btn)
+  if(action==='approve'||action==='reject'){
+    const done=document.createElement('p')
+    done.textContent=action==='approve'?'Approved. The submission link now opens the published item. ':'Submission rejected.'
+    if(action==='approve'){
+      const receipt=document.createElement('a')
+      receipt.href='/submission/'+ticket;receipt.target='_blank';receipt.rel='noopener';receipt.textContent='Open linked item ↗'
+      done.append(receipt)
     }
+    box.append(done)
+  }
+  if(!data.results.length)box.append(' No pending X submissions.')
+  let recent
+  for(const row of data.results){
+    const el=tag=>document.createElement(tag)
+    const div=el('div'),a=el('a'),upload=el('a'),help=el('p'),input=el('input'),picker=el('select'),note=el('p'),link=el('button'),reject=el('button'),preview=el('a')
+    div.className='item'
+    a.href='https://x.com/i/status/'+row.source;upload.href='/upload'
+    for(const anchor of [a,upload,preview]){anchor.target='_blank';anchor.rel='noopener noreferrer';anchor.style.color='#ff625c'}
+    a.textContent='View original post ↗';upload.textContent='Upload an authorized file ↗'
+    help.append('X submits a post for review. It does not upload the video. ',upload,' and publish it first, or choose existing media below.')
+    input.placeholder='Search titles or paste an archive item link'
+    input.setAttribute('aria-label',input.placeholder)
+    input.style.cssText=picker.style.cssText='box-sizing:border-box;display:block;width:100%;max-width:520px;padding:10px;margin:8px 0;background:#161616;color:white;border:1px solid #666'
+    picker.setAttribute('aria-label','Published media')
+    preview.textContent='Preview item ↗'
+    link.textContent='Approve and link';reject.textContent='Reject'
+    note.setAttribute('role','status')
+    const state={waiting:'waiting for the next check',sent:'sent',off:'off during testing',check:'unconfirmed'}
+    div.append(a,' · Reply: '+(state[row.sent]||row.sent),help,input,picker,preview,note,link,reject)
     box.append(div)
+    let revision=0,timer
+    function select(){
+      link.disabled=!picker.value;link.style.opacity=picker.value?'1':'.5'
+      preview.style.display=picker.value?'inline':'none'
+      preview.href='/item/'+encodeURIComponent(picker.value)
+      note.textContent=picker.value?'':'Choose a published item to enable approval.'
+    }
+    async function search(){
+      const version=++revision,term=input.value.trim()
+      picker.replaceChildren(new Option('Loading…',''));select()
+      try{
+        const id=term.split('/item/').pop().split('?')[0].split('#')[0]
+        const direct=term.includes('/item/')||/^[a-f0-9-]{36}$/i.test(term)
+        const load=async q=>{
+          const res=await fetch('/api/catalog?'+new URLSearchParams({limit:100,q}))
+          if(!res.ok)throw Error()
+          return res.json()
+        }
+        const {items}=await (term&&!direct?load(term):(recent??=load('')))
+        if(version!==revision)return
+        picker.replaceChildren(new Option('Select published media…',''))
+        for(const m of items)picker.add(new Option((m.title||'Untitled')+' · '+m.category+' · '+m.id,m.id))
+        if(direct&&id){
+          if(!items.some(m=>m.id===id)){
+            const check=await fetch('/item/'+encodeURIComponent(id),{method:'HEAD'})
+            if(version!==revision)return
+            if(!check.ok){select();note.textContent='No published item found. Check the link or publish the file first.';return}
+            picker.add(new Option('Published item '+id,id))
+          }
+          picker.value=id
+        }
+        select()
+        if(!items.length&&!direct)note.textContent='No matches. Publish the file first or try another title.'
+      }catch{if(version===revision){picker.replaceChildren();select();note.textContent='Could not load media. Try searching again.'}}
+    }
+    input.oninput=()=>{revision++;clearTimeout(timer);picker.replaceChildren();select();timer=setTimeout(search,300)}
+    picker.onchange=select
+    for(const button of [link,reject])button.onclick=async()=>{
+      const accept=button===link
+      if(accept&&!picker.value)return select()
+      if(!confirm(accept?'Link this submission to '+picker.selectedOptions[0].text+'?':'Reject this submission?'))return
+      link.disabled=reject.disabled=picker.disabled=input.disabled=true
+      note.textContent='Saving…'
+      try{await xReview(accept?'approve':'reject',row.ticket,picker.value,note)}
+      finally{reject.disabled=picker.disabled=input.disabled=false;link.disabled=!picker.value}
+    }
+    search()
   }
 }
 if(location.hash==='#x-connected')document.getElementById('xBox').textContent='@TheAFArchive connected.'

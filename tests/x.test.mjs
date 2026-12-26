@@ -136,3 +136,54 @@ test('X reply includes author handles, cursor replay and final empty page',async
  assert.equal(db.prepare("SELECT v FROM x_state WHERE k='since2'").get().v,'100')
  assert.equal(posts.length,0)
 })
+test('invalid and empty links keep the same submission pending, approval survives reload',async()=>{
+ const {tick,route,db}=fixture()
+ await tick();await tick()
+ const list=async()=>(await (await route('api/x-review',{action:'list'})).json()).results
+ const [{ticket}]=await list()
+ const approve=item=>route('api/x-review',{ticket,action:'approve',item})
+ for(const item of ['','  ','https://x.com/i/status/99','missing']){
+  assert.equal((await approve(item)).status,400)
+  assert.equal((await list())[0].ticket,ticket)
+ }
+ db.exec("INSERT INTO media(id,filename,r2_key,category,uploaded_at,approved) VALUES ('ready','f','f','Clips',1,1)")
+ assert.equal((await approve('ready')).status,200)
+ assert.equal((await list()).length,0)
+ assert.equal((await approve('ready')).status,409)
+ assert.equal((await route('submission/'+ticket)).headers.get('location'),'/item/ready')
+})
+test('admin picker blocks empty approval and keeps the request visible on failure',async()=>{
+ class Element {
+  children=[]
+  value=''
+  style={}
+  setAttribute(){}
+  append(...els){this.children.push(...els)}
+  add(el){this.children.push(el)}
+  replaceChildren(...els){this.children=els;this.value=''}
+  get selectedOptions(){return this.children.filter(e=>e.value===this.value)}
+ }
+ const box=new Element(),document={createElement:()=>new Element(),getElementById:id=>id==='xBox'?box:id==='pw'?{value:'demo'}:new Element()}
+ const requests=[]
+ const fake=async(url,init)=>{
+  if(url.startsWith('/api/catalog'))return Response.json({items:[{id:'ready',category:'Clips',title:'Example'}]})
+  requests.push(JSON.parse(init.body))
+  if(requests.length>1)return new Response('',{status:400})
+  return Response.json({results:[{ticket:'t',source:'99',sent:'sent'}],reserved:0})
+ }
+ const review=new Function('document','fetch','Option','confirm','location',xPanel().split('<script>')[1].split('</script>')[0]+';return xReview')(document,fake,class{constructor(text,value){Object.assign(this,{text,value})}},()=>true,{})
+ await review()
+ await new Promise(resolve=>setImmediate(resolve))
+ const card=box.children.at(-1),[picker,preview,note,approve]=card.children.slice(-5)
+ assert.equal(approve.disabled,true)
+ await approve.onclick()
+ assert.equal(requests.length,1)
+ picker.value='ready';picker.onchange()
+ assert.equal(preview.href,'/item/ready')
+ assert.equal(approve.disabled,false)
+ await approve.onclick()
+ assert.equal(requests[1].item,'ready')
+ assert.match(note.textContent,/No published item/)
+ assert.equal(box.children.at(-1),card)
+ assert.equal(picker.value,'ready')
+})
