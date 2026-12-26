@@ -6,7 +6,7 @@ export function xPlayer(key,info){
   const album=photos.length>1?'<div data-album style="text-align:center"><div style="display:flex;align-items:center;justify-content:center;gap:15px;padding:6px"><button type="button" style="padding:10px" aria-label="Previous photo" data-photo="-1">‹</button><small aria-live="polite">Photo 1 of '+photos.length+'</small><button type="button" style="padding:10px" aria-label="Next photo" data-photo="1">›</button></div><div tabindex="0" role="region" aria-label="Photo album" style="display:flex;overflow-x:auto;scroll-snap-type:x mandatory;width:100%">'+photos.map((u,i)=>'<img referrerpolicy="no-referrer" loading="eager" style="flex:0 0 100%;width:100%;height:55dvh;object-fit:contain;scroll-snap-align:start" alt="Photo '+(i+1)+' of '+photos.length+'" src="'+u+'">').join('')+'</div></div>':''
   return album+(album?'<details><summary>Original post on X</summary>':'')+'<iframe class="player" title="X post" allow="fullscreen; picture-in-picture" referrerpolicy="no-referrer" style="border:0;width:100%;height:72dvh;max-width:550px;margin:auto;display:block" src="'+src+'"></iframe>'+(album?'</details>':'')+'<a style="color:#ff625c;padding:8px 0" href="'+url+'" target="_blank" rel="noopener noreferrer">View original on X ↗</a><small>To stop automated replies, reply STOP to @TheAFArchive on X.</small>'
 }
-export function enableAlbums(){
+export function enableAlbums(document){
   function step(album,n){
     const rail=album.querySelector('[role=region]')
     const count=rail.children.length
@@ -40,7 +40,7 @@ export function gallery(thumbScript) {
 <footer></footer><dialog></dialog><div popover=manual id=toast></div>
 <script>
 ${xPlayer.toString()}
-;(${enableAlbums.toString()})();
+;(${enableAlbums.toString()})(document);
 ${thumbScript}
 </script>
 <script defer src="/gallery.js"></script></body></html>`

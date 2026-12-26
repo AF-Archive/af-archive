@@ -834,7 +834,7 @@ ${isChristmas() ? CHRISTMAS_CSS : ""}</style>
   <div class="actions"><button id="copy">Copy link</button>${external?'':'<a href="'+file+'" download>Download</a>'}</div>
 </div>
 <script>
-${external?'('+enableAlbums.toString()+')();':''}
+${external?'('+enableAlbums.toString()+')(document);':''}
 document.getElementById('copy').onclick = async (e) => {
   const link = location.origin + location.pathname;
   try {
