@@ -169,7 +169,7 @@ export default {
       });
     }
 
-    if(path==='/api/x-review'||path.startsWith('/submission/'))return xRoute(request,env,checkPassword)
+    if(path==='/auth/x/callback'||path==='/api/x-review'||path.startsWith('/submission/'))return xRoute(request,env,checkPassword)
     if (path === "/admin") {
       return new Response(renderAdmin(env.SITE_TITLE), {
         headers: { "Content-Type": "text/html; charset=utf-8" },

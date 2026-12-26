@@ -84,3 +84,32 @@ test('uncertain send never retried and compiled scheduler defaults off',async()=
  await app.scheduled({},{})
  new Function(xPanel().split('<script>')[1].split('</script>')[0])
 })
+test('OAuth callback requires PKCE cookie and state, encrypts tokens, refreshes, prevents replay',async t=>{
+ const {e,db,route}=fixture()
+ Object.assign(e,{X_CLIENT_ID:'client',X_CLIENT_SECRET:'dummy-secret',X_MODE:'review'})
+ const start=await route('api/x-review',{action:'connect'})
+ const url=new URL((await start.json()).authorize)
+ const cookie=start.headers.get('set-cookie').split(';')[0]
+ const callback=state=>route('auth/x/callback?code=only-once&state='+state)
+ const withCookie=state=>xRoute(new Request('https://afarchive.com/auth/x/callback?code=only-once&state='+state,{headers:{cookie}}),e)
+ const state=url.searchParams.get('state')
+ assert.equal((await callback(state)).status,400)
+ assert.equal((await withCookie('wrong')).status,400)
+ let calls=0
+ t.mock.method(globalThis,'fetch',async(target,opt)=>{
+  if(target.endsWith('/oauth2/token')){
+   calls++
+   if(calls===1)assert.equal(opt.body.get('code_verifier'),cookie.split('=')[1])
+   else assert.equal(opt.body.get('refresh_token'),'test-refresh')
+   return Response.json({access_token:'test-access'+calls,refresh_token:'test-refresh',expires_in:calls===1?1:7200})
+  }
+  if(target.endsWith('/users/me'))return Response.json({data:{id:'1',username:'TheAFArchive'}})
+  assert.equal(opt.headers.authorization,'Bearer test-access2')
+  return Response.json({meta:{result_count:0}})
+ })
+ assert.equal((await withCookie(state)).status,303)
+ assert.equal((await withCookie(state)).status,400)
+ assert.doesNotMatch(JSON.stringify(db.prepare('SELECT * FROM x_state').all()),/test-refresh|test-access/)
+ await xTick(e)
+ assert.equal(calls,2)
+})

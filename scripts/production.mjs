@@ -22,11 +22,12 @@ async function productionFetch(request,env,ctx){
     DB:env.DB,MEDIA:env.MEDIA,SITE_TITLE:env.SITE_TITLE||'America First Archive',
     ADMIN_PASSWORD:env.ADMIN_PASSWORD,UPLOAD_PASSWORD:env.UPLOAD_PASSWORD,
     ALLOW_LEGACY_UPLOAD:env.UPLOAD_PASSWORD&&env.UPLOAD_PASSWORD!==env.ADMIN_PASSWORD?'yes':'no',
-    RATE_SECRET:env.RATE_SECRET,X_MODE:env.X_MODE
+    RATE_SECRET:env.RATE_SECRET,X_MODE:env.X_MODE,
+    X_CLIENT_ID:env.X_CLIENT_ID,X_CLIENT_SECRET:env.X_CLIENT_SECRET
   },ctx)
   const headers=new Headers(response.headers)
   headers.set('X-Content-Type-Options','nosniff')
-  headers.set('Referrer-Policy','same-origin')
+  headers.set('Referrer-Policy',url.pathname==='/auth/x/callback'?'no-referrer':'same-origin')
   if(!url.pathname.startsWith('/media/'))headers.set('Cache-Control','private, no-store')
   if(response.status===206||response.status===416||url.pathname.startsWith('/media/'))return response
   if(response.headers.get('Content-Type')?.startsWith('text/html')){

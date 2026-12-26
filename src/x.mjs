@@ -5,19 +5,69 @@ const enc=s=>encodeURIComponent(s).replace(/[!'()*]/g,c=>'%'+c.charCodeAt(0).toS
 const pairs=o=>Object.keys(o).sort().map(k=>enc(k)+'='+enc(o[k])).join('&')
 async function requestX(env,path,query={},body){
   const url='https://api.x.com/2/'+path, method=body?'POST':'GET'
-  const auth={oauth_consumer_key:env.X_API_KEY,oauth_nonce:crypto.randomUUID().replaceAll('-',''),
-    oauth_signature_method:'HMAC-SHA1',oauth_timestamp:String(Math.floor(Date.now()/1000)),
-    oauth_token:env.X_ACCESS_TOKEN,oauth_version:'1.0'}
-  const bytes=s=>new TextEncoder().encode(s)
-  const key=await crypto.subtle.importKey('raw',bytes(enc(env.X_API_SECRET)+'&'+enc(env.X_ACCESS_SECRET)),
-    {name:'HMAC',hash:'SHA-1'},false,['sign'])
-  const signed=[method,url,pairs({...query,...auth})].map(enc).join('&')
-  auth.oauth_signature=btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.sign('HMAC',key,bytes(signed)))))
-  const authorization='OAuth '+Object.entries(auth).map(([k,v])=>k+'="'+enc(v)+'"').join(', ')
+  const authorization='Bearer '+env.X_ACCESS_TOKEN
   const res=await fetch(url+(pairs(query)?'?'+pairs(query):''),{method,headers:{authorization,'content-type':'application/json'},
     body:body?JSON.stringify(body):undefined,redirect:'error',signal:AbortSignal.timeout(12000)})
   if(!res.ok)throw Error('X HTTP '+res.status)
   return res.json()
+}
+const callback='https://afarchive.com/auth/x/callback'
+const bytes=s=>new TextEncoder().encode(s)
+const digest=s=>crypto.subtle.digest('SHA-256',bytes(s))
+const pack=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replaceAll('+','-').replaceAll('/','_').replaceAll('=','')
+const nonce=()=>pack(crypto.getRandomValues(new Uint8Array(32)))
+const cookie='__Host-af_x'
+const ready=e=>e.X_CLIENT_ID&&e.X_CLIENT_SECRET&&['review','live'].includes(e.X_MODE)
+async function vault(e,save){
+  const key=await crypto.subtle.importKey('raw',await digest('af-x-v1:'+e.X_CLIENT_SECRET),'AES-GCM',false,['encrypt','decrypt'])
+  if(save){
+    const iv=crypto.getRandomValues(new Uint8Array(12))
+    const ct=await crypto.subtle.encrypt({name:'AES-GCM',iv},key,bytes(JSON.stringify(save)))
+    return set(e,'tokens',btoa(String.fromCharCode(...iv,...new Uint8Array(ct))))
+  }
+  const raw=await get(e,'tokens')
+  if(!raw)return null
+  const b=Uint8Array.from(atob(raw),c=>c.charCodeAt(0))
+  return JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:b.slice(0,12)},key,b.slice(12))))
+}
+async function exchange(e,values){
+  const response=await fetch('https://api.x.com/2/oauth2/token',{method:'POST',redirect:'error',
+    headers:{Authorization:'Basic '+btoa(e.X_CLIENT_ID+':'+e.X_CLIENT_SECRET),'Content-Type':'application/x-www-form-urlencoded'},
+    body:new URLSearchParams(values),signal:AbortSignal.timeout(12000)})
+  if(!response.ok)throw Error('X HTTP '+response.status)
+  const r=await response.json()
+  const refresh=r.refresh_token||values.refresh_token
+  if(!r.access_token||!refresh||!(r.expires_in>0))throw Error('Missing X tokens')
+  return {access:r.access_token,refresh,expires:Date.now()+1000*r.expires_in}
+}
+async function startAuth(e){
+  if(!ready(e))return new Response('Configure both X secrets and review mode first.',{status:409})
+  const state=nonce(),verifier=nonce()
+  await set(e,'flow',JSON.stringify({state,expires:Date.now()+600000,challenge:pack(await digest(verifier))}))
+  const params=new URLSearchParams({response_type:'code',client_id:e.X_CLIENT_ID,redirect_uri:callback,
+    scope:'tweet.read users.read tweet.write offline.access',state,code_challenge:pack(await digest(verifier)),code_challenge_method:'S256'})
+  return Response.json({authorize:'https://x.com/i/oauth2/authorize?'+params},{headers:{
+    'Set-Cookie':cookie+'='+verifier+'; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=600','Cache-Control':'no-store'}})
+}
+async function finishAuth(req,e){
+  const p=new URL(req.url).searchParams
+  const verifier=(req.headers.get('cookie')||'').split('; ').find(s=>s.startsWith(cookie+'='))?.slice(cookie.length+1)
+  const fail=new Response('Connection failed. Use Connect X in the admin dashboard and authorize @TheAFArchive.',{status:400})
+  if(req.method!=='GET'||!ready(e)||!verifier||!p.get('code'))return fail
+  try{
+    const raw=await get(e,'flow'),flow=JSON.parse(raw)
+    if(!flow||flow.expires<Date.now()||flow.state!==p.get('state')||flow.challenge!==pack(await digest(verifier)))return fail
+    if(!await sql(e,"DELETE FROM x_state WHERE k='flow' AND v=? RETURNING k",raw).first())return fail
+    const tokens=await exchange(e,{grant_type:'authorization_code',code:p.get('code'),redirect_uri:callback,code_verifier:verifier})
+    await reserve(e,10)
+    const {data}=await requestX({X_ACCESS_TOKEN:tokens.access},'users/me')
+    if(!id(data?.id)||data.username?.toLowerCase()!=='theafarchive')return fail
+    await set(e,'me',data.id)
+    await set(e,'identity',String(new Uint8Array(await digest(tokens.access))))
+    if(!await get(e,'start'))await set(e,'start',new Date().toISOString().slice(0,19)+'Z')
+    await vault(e,tokens)
+    return new Response(null,{status:303,headers:{Location:'/admin#x-connected','Set-Cookie':cookie+'=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0','Referrer-Policy':'no-referrer'}})
+  }catch{return fail}
 }
 async function setup(env){
   for(const q of [
@@ -60,12 +110,22 @@ async function ingest(e,t,me,api){
     source,t.id,uid,crypto.randomUUID(),Date.now(),e.X_MODE==='live'?'waiting':'off').run()
 }
 export async function xTick(e,api=requestX){
-  if(!['live','review'].includes(e.X_MODE)||!e.DB||e.PREVIEW_DB||!e.MEDIA||!e.X_ACCESS_TOKEN)return
+  if(!['live','review'].includes(e.X_MODE)||!e.DB||e.PREVIEW_DB||!e.MEDIA||(api===requestX&&!ready(e)))return
   await setup(e)
   const now=Date.now()
   if(!await sql(e,`INSERT INTO x_state VALUES('lock',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v
     WHERE CAST(v AS INTEGER)<? RETURNING v`,String(now+260000),now).first())return
   try{
+    if(api===requestX){
+      let tokens=await vault(e)
+      if(!tokens)return
+      if(tokens.expires<Date.now()+120000){
+        tokens=await exchange(e,{grant_type:'refresh_token',refresh_token:tokens.refresh})
+        await vault(e,tokens)
+        await set(e,'identity',String(new Uint8Array(await digest(tokens.access))))
+      }
+      e={...e,X_ACCESS_TOKEN:tokens.access}
+    }
     const fingerprint=String(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(e.X_ACCESS_TOKEN))))
     let me=await get(e,'me')
     if(!id(me)||await get(e,'identity')!==fingerprint){
@@ -121,6 +181,7 @@ export async function xTick(e,api=requestX){
 export async function xRoute(req,e,auth){
   const path=new URL(req.url).pathname
   const missing=()=>new Response('Not found',{status:404})
+  if(path==='/auth/x/callback')return finishAuth(req,e)
   if(path.startsWith('/submission/')){
     const ticket=path.slice(12)
     if(!/^[0-9a-f-]{36}$/.test(ticket)||!['GET','HEAD'].includes(req.method))return missing()
@@ -137,6 +198,7 @@ export async function xRoute(req,e,auth){
   const denied=await auth(req,e,b?.password,e.ADMIN_PASSWORD)
   if(denied)return denied
   await setup(e)
+  if(b.action==='connect')return startAuth(e)
   if(b.action==='approve'||b.action==='reject'){
     const accept=b.action==='approve'
     const item=accept?String(b.item||'').trim().replace(/^https:\/\/afarchive\.com\/item\//,''):null
@@ -144,20 +206,22 @@ export async function xRoute(req,e,auth){
     if(!await sql(e,"UPDATE x_queue SET status=?,item=? WHERE ticket=? AND status='pending' RETURNING ticket",accept?'approved':'rejected',item,b.ticket).first())return new Response('Already reviewed.',{status:409})
   }
   const {results}=await e.DB.prepare("SELECT source,ticket,sent FROM x_queue WHERE status='pending' ORDER BY created LIMIT 100").all()
-  return Response.json({results,mode:e.X_MODE||'off',last:await get(e,'last'),error:await get(e,'error'),reserved:Number(await get(e,month())||0)/1000})
+  return Response.json({results,connected:Boolean(await get(e,'tokens')),mode:e.X_MODE||'off',last:await get(e,'last'),error:await get(e,'error'),reserved:Number(await get(e,month())||0)/1000})
 }
 
 export function xPanel(){
-  return `<button id="xLoad">X submissions</button><div id="xBox" aria-live="polite"></div>
+  return `<button id="xLoad">X submissions</button><button id="xConnect">Connect X</button><div id="xBox" aria-live="polite"></div>
 <script>
 async function xReview(action='list',ticket='',item=''){
   const box=document.getElementById('xBox')
   const password=document.getElementById('pw').value
   if(!password){box.textContent='Enter your admin password first.';return}
   const response=await fetch('/api/x-review',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password,action,ticket,item})})
+  if(response.status===409&&action==='connect'){box.textContent='Configure X secrets and review mode first.';return}
   if(!response.ok){box.textContent=response.status===400?'Choose a published archive item.':'Could not load submissions. Check your password and refresh.';return}
   const data=await response.json()
-  box.textContent='@TheAFArchive · '+data.mode+' · Last check: '+(data.last||'none')+' · Estimated budget used: $'+data.reserved.toFixed(3)+' / $5 · '+(data.error||'')
+  if(data.authorize){location.assign(data.authorize);return}
+  box.textContent='@TheAFArchive · '+(data.connected?'connected':'disconnected')+' · '+data.mode+' · Last check: '+(data.last||'none')+' · Estimated budget used: $'+data.reserved.toFixed(3)+' / $5 · '+(data.error||'')
   if(!data.results.length)box.append(' No pending X submissions.')
   for(const row of data.results){
     const div=document.createElement('div'),a=document.createElement('a'),input=document.createElement('input')
@@ -175,6 +239,8 @@ async function xReview(action='list',ticket='',item=''){
     box.append(div)
   }
 }
+if(location.hash==='#x-connected')document.getElementById('xBox').textContent='@TheAFArchive connected.'
+document.getElementById('xConnect').onclick=()=>xReview('connect')
 document.getElementById('xLoad').onclick=()=>xReview()
 </script>`
 }
