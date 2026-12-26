@@ -67,6 +67,10 @@ if(sort==='Top')results.sort((a,b)=>b.likes-a.likes)
 if(sort==='Random')results.sort((a,b)=>random[a.i]-random[b.i])
 $('#more').hidden=results.length<=visible
 main.className='grid '+view
+if(!items.length&&tab==='Library'&&cat==='All'&&!collection&&!q.value.trim()){
+  main.innerHTML='<div class=empty><h2>No published media yet</h2><p>Guest submissions appear after approval.</p><button class=box data-tab=Upload>Upload media</button></div>'
+  return
+}
 main.innerHTML=(collection?'<button class=box style="grid-column:1/-1;justify-self:start" data-tab=Collections>‹ '+esc(collection)+'</button>':'')+results.slice(0,visible).map(x=>'<article>'+thumb(x)+'<div class=info><div><button class=name data-act=open data-id="'+x.i+'">'+esc(x.title)+'</button><div class=credit>'+esc(x.author)+'</div></div>'+actions(x)+'</div></article>').join('')+(!results.length?'<div class=empty><h2>'+(tab=='Saved'?'No saved items here':'No matches')+'</h2><p>'+(tab=='Saved'?'Use the bookmark icon to save media on this device.':'Try another search or clear your filters.')+'</p><button class=box data-tab=Library>Show library</button></div>':'')
 }
 function stop(){origin=null;let v=$('dialog video');if(v){v.onended=null;v.pause()};playing=null}
@@ -237,7 +241,7 @@ return {file:url,pic:video?'':url,d:Math.ceil(duration),ext:({'quicktime':'mov',
 }
 const options='<option value="">Choose category</option>'+categories.map(c=>'<option>'+c+'</option>').join('')
 function upload(){
-popup('Upload media','<form id=upload><p class=muted>500 MB per file · 10 minutes per video</p><input type=file multiple id=files aria-label="Select media" accept="video/mp4,video/webm,video/quicktime,video/x-m4v,image/jpeg,image/png,image/webp,image/gif"><div id=batch hidden><b>Batch details</b><div class=fields><label>Category<select id=bulkcat>'+options+'</select></label><label>Made by<input id=bulkauthor maxlength=80 placeholder="Optional"></label></div><label>Tags<input id=bulktags maxlength=300 placeholder="Comma-separated"></label><button class=box type=button id=apply>Apply filled fields to all</button></div><div id=entries></div><label>Contributor code · optional<input type=password id=code autocomplete=off placeholder="Leave blank for guest review"></label><small>Leave blank to send your files for approval. Only use a code provided by the archive owner.</small><p id=error role=alert></p><button id=publish class=primary disabled>Submit for review</button></form>')
+popup('Upload media','<form id=upload><p class=muted>500 MB per file · 10 minutes per video</p><input type=file multiple id=files aria-label="Select media" accept="video/mp4,video/webm,video/quicktime,video/x-m4v,image/jpeg,image/png,image/webp,image/gif"><div id=batch hidden><b>Batch details</b><div class=fields><label>Category<select id=bulkcat>'+options+'</select></label><label>Made by<input id=bulkauthor maxlength=80 placeholder="Optional"></label></div><label>Tags<input id=bulktags maxlength=300 placeholder="Comma-separated"></label><button class=box type=button id=apply>Apply filled fields to all</button></div><div id=entries></div><label>Upload password or contributor code · optional<input type=password id=code autocomplete=off placeholder="Leave blank for guest review"></label><small>Leave blank for review. A valid upload password or contributor code publishes immediately.</small><p id=error role=alert></p><button id=publish class=primary disabled>Submit for review</button></form>')
 dlg.className='narrow entry'
 let rows=[],form=$('#upload'),status=$('#error'),publish=$('#publish'),code=$('#code')
 function update(){

@@ -54,3 +54,32 @@ test('preview carries the same static files and serves the catalog from isolated
   assert.deepEqual(await catalog.json(),{items:[],nextOffset:null})
   db.close()
 })
+
+test('preview login does not grant publishing and a separate upload secret does',async()=>{
+  const db=new DatabaseSync(':memory:')
+  db.exec(readFileSync('tests/local.sql','utf8'))
+  db.exec(readFileSync('migrations/001-community.sql','utf8'))
+  db.exec('CREATE TABLE preview_only(ready INTEGER PRIMARY KEY);INSERT INTO preview_only VALUES(1)')
+  const PREVIEW_DB={prepare(sql){
+    const stmt=db.prepare(sql)
+    let args=[]
+    return {bind(...values){args=values;return this},first:()=>stmt.get(...args),
+      all:()=>({results:stmt.all(...args)}),run:()=>stmt.run(...args)}
+  }}
+  const PREVIEW_MEDIA={...config.PREVIEW_MEDIA,put:async()=>{}}
+  const upload=(password,UPLOAD_PASSWORD)=>{
+    const body=new FormData()
+    body.set('file',new Blob(['sample']),'sample.mp4')
+    body.set('category','Clips')
+    body.set('title','Test clip')
+    body.set('password',password)
+    return request('/api/upload',{PREVIEW_DB,PREVIEW_MEDIA,UPLOAD_PASSWORD},
+      {method:'POST',headers:{...headers,Origin:origin},body})
+  }
+  try{
+    assert.equal((await upload(config.PREVIEW_PASSWORD)).status,401)
+    assert.equal((await upload(config.ADMIN_PASSWORD,'owner-test')).status,401)
+    assert.equal((await (await upload('','owner-test')).json()).approved,0)
+    assert.equal((await (await upload('owner-test','owner-test')).json()).approved,1)
+  }finally{db.close()}
+})

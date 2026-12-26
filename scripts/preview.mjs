@@ -56,6 +56,8 @@ async function previewFetch(request,env,ctx){
   }catch{return unavailable()}
   const response=await archive.fetch(request,{
     DB:env.PREVIEW_DB,MEDIA:env.PREVIEW_MEDIA,ADMIN_PASSWORD:env.ADMIN_PASSWORD,
+    // Explicit opt-in via a separate upload secret. Never inherit the preview login.
+    UPLOAD_PASSWORD:env.UPLOAD_PASSWORD,ALLOW_LEGACY_UPLOAD:env.UPLOAD_PASSWORD?'yes':'no',
     RATE_SECRET:env.RATE_SECRET,SITE_TITLE:'AF Archive preview'
   },ctx)
   const headers=new Headers(response.headers)

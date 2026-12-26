@@ -250,3 +250,10 @@ test('failed storage removal is private immediately and independently retryable'
   assert.ok(!objects.has(id+'.mp4')&&!objects.has(id+'-thumb.jpg'))
   assert.equal((await (await admin('cleanup',{})).json()).remaining,0)
 })
+
+test('the owner upload password cannot be the admin password',async()=>{
+  const previous=env.UPLOAD_PASSWORD
+  env.UPLOAD_PASSWORD=env.ADMIN_PASSWORD
+  try{assert.equal((await post('upload',form(env.ADMIN_PASSWORD))).status,401)}
+  finally{env.UPLOAD_PASSWORD=previous}
+})

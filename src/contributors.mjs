@@ -32,7 +32,7 @@ export async function manageKeys(request,env,checkPassword){
 export async function uploader(request,env,password,checkPassword){
   if(!password)return {trusted:false}
   // A legacy owner code is opt-in. Individual codes have no admin permissions.
-  const legacy=env.ALLOW_LEGACY_UPLOAD==='yes'&&env.UPLOAD_PASSWORD
+  const legacy=env.ALLOW_LEGACY_UPLOAD==='yes'&&env.UPLOAD_PASSWORD!==env.ADMIN_PASSWORD&&env.UPLOAD_PASSWORD
   const key=typeof password==='string'&&password.startsWith('af_')&&password.length===75
     ?await env.DB.prepare('SELECT id FROM contributor_keys WHERE digest=? AND revoked_at IS NULL')
       .bind(await digest(password)).first()
