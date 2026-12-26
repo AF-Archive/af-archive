@@ -81,47 +81,76 @@ const set=(e,k,v)=>sql(e,'INSERT OR REPLACE INTO x_state VALUES(?,?)',k,String(v
 const month=()=>new Date().toISOString().slice(0,7)
 async function reserve(e,n){
   const row=await sql(e,`INSERT INTO x_state VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=v+excluded.v
-    WHERE v+excluded.v<=5000 RETURNING v`,month(),String(n)).first()
+    WHERE v+excluded.v<=20000 RETURNING v`,month(),String(n)).first()
   if(!row)throw Error('Monthly X allowance reached')
 }
+// Reserve the last $4 for discovery, independent of the X billing-cycle cap.
+const repliesOpen=async e=>e.X_MODE==='live'&&Number(await get(e,month())||0)<=15800
+async function outcome(e,value){
+  const reason=value||'not eligible'
+  await set(e,'result2',reason)
+  if(!['embedded','queued','opt-out','self'].includes(reason))
+    await sql(e,'INSERT INTO x_state VALUES(?,1) ON CONFLICT(k) DO UPDATE SET v=v+1','skip:'+month()+':'+reason).run()
+}
+function classify(kind,comment,caption){
+  function hint(s,original){
+    const raw=String(s||'').replace(/https?:\/\/\S+|@\w+/gi,' ')
+    const tag=raw.match(/#(?:af|fan)?(edit|meme|clip)s?\b/i)?.[1]
+    const word=tag||(!original&&raw.match(/\b(edit|meme|clip)s?\b/i)?.[1])
+    if(!word)return ''
+    if(/^meme$/i.test(word))return 'Memes'
+    if(kind==='video')return /^edit$/i.test(word)?'Edits':'Clips'
+    return ''
+  }
+  return hint(comment,false)||hint(caption,true)||({video:'Clips',photo:'Photos',animated_gif:'GIFs'})[kind]
+}
 async function ingest(e,t,me,api){
-  if(!id(t.id)||!id(t.author_id)||t.author_id===me)return
+  if(!id(t.id)||!id(t.author_id)||t.author_id===me)return 'self'
   const uid=t.author_id
   const text=t.text.replace(/^(?:@[A-Za-z0-9_]{1,15}\s+)+/,'').replace(/@TheAFArchive\b/gi,'').replace(/https:\/\/t\.co\/\w+/g,'').trim()
   if(/\b(stop|unsubscribe|opt[ -]?out)\b/i.test(text)){
     await sql(e,'INSERT OR IGNORE INTO x_stop VALUES(?)',uid).run()
-    return
+    return 'opt-out'
   }
-  if(!/@TheAFArchive\b/i.test(t.text)||/^(hi|hello|hey)[.! ]*$/i.test(text)||/\b(do not|don['’]t|never)\s+(archive|submit|reply|post)\b/i.test(text))return
+  if(!/@TheAFArchive\b/i.test(t.text)||/^(hi|hello|hey)[.! ]*$/i.test(text)||/\b(do not|don['’]t|never)\s+(archive|submit|reply|post)\b/i.test(text))return 'conversation'
   const refs=t.referenced_tweets||t.referenced_posts||[]
-  if(refs.some(r=>r.type==='retweeted'))return
+  if(refs.some(r=>r.type==='retweeted'))return 'repost'
   const source=t.attachments?.media_keys?.length?t.id:(refs.find(r=>r.type==='quoted')||refs.find(r=>r.type==='replied_to'))?.id
-  if(!id(source))return 'no source';if(await sql(e,'SELECT 1 FROM x_queue WHERE source=? OR mention=?',source,t.id).first())return
-  return inspectPost(e,source,api,{uid,mention:t.id})
+  if(!id(source))return 'no source';if(await sql(e,'SELECT 1 FROM x_queue WHERE source=? OR mention=?',source,t.id).first())return 'duplicate'
+  return inspectPost(e,source,api,{uid,mention:t.id,text})
 }
 async function inspectPost(e,source,api,submission){
   await reserve(e,35)
   let r
-  try{r=await api(e,'tweets/'+source,{expansions:'attachments.media_keys,author_id','user.fields':'protected,username','media.fields':'type,duration_ms,preview_image_url','tweet.fields':'possibly_sensitive,author_id,attachments'})}catch(err){
-    if(err.message==='X HTTP 404')return
+  try{r=await api(e,'tweets/'+source,{expansions:'attachments.media_keys,author_id','user.fields':'protected,username','media.fields':'type,duration_ms,preview_image_url,url','tweet.fields':'possibly_sensitive,author_id,attachments'})}catch(err){
+    if(err.message==='X HTTP 404')return 'unavailable'
     throw err
   }
-  if(r.data?.id!==source||r.data.possibly_sensitive||!r.includes?.users?.some(u=>u.id===r.data.author_id&&u.protected===false))return
-  if(!r.includes.media?.some(m=>r.data.attachments?.media_keys?.includes(m.media_key)&&
-    (m.type==='photo'||m.type==='animated_gif'||(m.type==='video'&&m.duration_ms>0&&m.duration_ms<=600000))))return
-  const media=r.includes.media.filter(m=>r.data.attachments.media_keys.includes(m.media_key))
-  const video=media.find(m=>m.type==='video')
-  if(video&&media.some(m=>m.type==='video'&&!(m.duration_ms>0&&m.duration_ms<=600000)))return
-  const publish=video&&e.X_MODE==='live'
+  if(r.data?.id!==source)return 'unavailable'
+  if(r.data.possibly_sensitive)return 'sensitive'
+  const author=r.includes?.users?.find(u=>u.id===r.data.author_id)
+  if(author?.protected!==false)return 'private or unknown'
+  const keys=r.data.attachments?.media_keys||[]
+  const media=keys.map(k=>r.includes?.media?.find(m=>m.media_key===k))
+  if(!media.length||media.some(m=>!['video','photo','animated_gif'].includes(m?.type)))return 'missing media'
+  if(media.some(m=>m.type==='video'&&!(m.duration_ms>0&&m.duration_ms<=600000)))return 'duration'
+  const main=media.find(m=>m.type==='video')||media.find(m=>m.type==='animated_gif')||media[0]
+  const kind=main.type
+  const category=classify(kind,submission?.text,r.data.text)
+  const publish=e.X_MODE==='live'
   const statements=[]
   if(submission)statements.push(sql(e,'INSERT OR IGNORE INTO x_queue(source,mention,uid,ticket,created,sent) VALUES(?,?,?,?,?,?)',source,submission.mention,submission.uid,crypto.randomUUID(),Date.now(),e.X_MODE==='live'?'waiting':'off'))
   if(publish){
-    const key='x-'+source,author=r.includes.users.find(u=>u.id===r.data.author_id).username
-    const creator=/^[a-z0-9_]{1,15}$/i.test(author||'')?'@'+author:'X'
-    const seconds=Math.ceil(video.duration_ms/1000)
-    const title='Clip from '+creator+' · '+Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0')
-    const poster=video.preview_image_url||''
-    statements.push(sql(e,"INSERT INTO media(id,filename,r2_key,category,tags,description,title,creator,uploaded_at,approved) SELECT ?,?,?,'Clips','X','',?,?,?,1 FROM x_queue WHERE source=? AND status='pending'",key,poster||key,key+'.x',title,creator,Date.now(),source))
+    const key='x-'+source
+    const creator=/^[a-z0-9_]{1,15}$/.test(author.username||'')?'@'+author.username:'X'
+    const clean=String(r.data.text||'').replace(/https?:\/\/\S+|(?:^|\s)[#@]\S+|[\u202a-\u202e\u2066-\u2069]/gi,' ').replace(/\s+/g,' ').trim()
+    const label={Photos:media.length>1?'Photo collection':'Photo',Clips:'Clip',Edits:'Edit',Memes:'Meme',GIFs:'GIF'}[category]
+    const generated=clean.length<4||!/[\p{L}\p{N}]/u.test(clean)
+    const title=generated?label+' from '+creator:Array.from(clean).slice(0,85).join('')+(Array.from(clean).length>85?'…':'')
+    const safe=u=>/^https:\/\/pbs\.twimg\.com\/[a-zA-Z0-9_.\/-]+$/.test(u||'')?u:''
+    const photos=kind==='photo'?media.map(m=>safe(m.url)).filter(Boolean):[]
+    const meta=JSON.stringify({kind,photos,poster:photos[0]||safe(main.preview_image_url),seconds:kind==='video'?Math.ceil(main.duration_ms/1000):0,generated})
+    statements.push(sql(e,"INSERT INTO media(id,filename,r2_key,category,tags,description,title,creator,uploaded_at,approved) SELECT ?,?,?,?,'X','',?,?,?,1 FROM x_queue WHERE source=? AND status='pending'",key,meta,key+'.x',category,title,creator,Date.now(),source))
     statements.push(sql(e,"UPDATE x_queue SET status='approved',item=? WHERE source=? AND status='pending'",key,source))
   }
   if(statements.length)await e.DB.batch(statements)
@@ -153,9 +182,14 @@ export async function xTick(e,api=requestX){
       me=data.id
       await set(e,'me',me);await set(e,'identity',fingerprint)
     }
-    if(e.X_MODE==='live'&&!await get(e,'embedStart')){
-      const pending=await e.DB.prepare("SELECT source FROM x_queue WHERE status='pending' AND sent='sent' LIMIT 10").all()
-      for(const row of pending.results)if(id(row.source))await inspectPost(e,row.source,api)
+    if(e.X_MODE==='live'){
+      const backlog=await e.DB.prepare("SELECT source FROM x_queue WHERE status='pending' AND sent IN ('sent','waiting','check') AND NOT EXISTS(SELECT 1 FROM x_state WHERE k='checked:'||source) ORDER BY created LIMIT 5").all()
+      for(const {source} of backlog.results){
+        if(!id(source))continue
+        const result=await inspectPost(e,source,api)
+        await outcome(e,result)
+        if(result!=='embedded')await set(e,'checked:'+source,result||'unavailable')
+      }
       await set(e,'embedStart','yes')
     }
     let start=await get(e,'start')
@@ -175,19 +209,20 @@ export async function xTick(e,api=requestX){
     const rows=r.data||[]
     await sql(e,'UPDATE x_state SET v=v-? WHERE k=?',150-rows.length*15,month()).run()
     if(!page&&rows.length)await set(e,'newest',rows[0].id)
-    for(const t of rows)await set(e,'result2',await ingest(e,t,me,api)||'filtered')
+    for(const t of rows)await outcome(e,await ingest(e,t,me,api))
     if(rows.length>=10&&r.meta.next_token){await set(e,'page2',r.meta.next_token);await set(e,'last',new Date().toISOString());return}
     const newest=await get(e,'newest')
     if(id(newest))await set(e,'since2',newest)
     await set(e,'page2','')
     if(e.X_MODE==='live'){
-      const pending=await sql(e,`SELECT * FROM x_queue WHERE sent='waiting' AND status!='rejected'
+      const pending=await sql(e,`SELECT q.*,m.category FROM x_queue q JOIN media m ON m.id=q.item AND m.approved=1 WHERE sent='waiting' AND status='approved'
         AND uid NOT IN(SELECT uid FROM x_stop) AND created>? ORDER BY created LIMIT 5`,now-86400000).all()
       for(const entry of pending.results){
+        if(!await repliesOpen(e))break
         await reserve(e,200)
         if(!await sql(e,"UPDATE x_queue SET sent='check' WHERE source=? AND sent='waiting' AND status!='rejected' RETURNING source",entry.source).first())continue
         const result=await api(e,'tweets',{},{
-          text:(entry.status==='approved'?'Watch this clip on AF Archive: ':'Submitted for review: ')+'https://afarchive.com/submission/'+entry.ticket,
+          text:(entry.category==='Clips'?'Watch this clip on AF Archive: ':'View on AF Archive: ')+'https://afarchive.com/submission/'+entry.ticket,
           reply:{in_reply_to_tweet_id:entry.mention}
         })
         if(id(result.data?.id))await sql(e,"UPDATE x_queue SET sent='sent' WHERE source=?",entry.source).run()
@@ -228,8 +263,10 @@ export async function xRoute(req,e,auth){
     if(accept&&!await sql(e,'SELECT id FROM media WHERE id=? AND approved=1',item).first())return new Response('Choose a published archive item.',{status:400})
     if(!await sql(e,"UPDATE x_queue SET status=?,item=? WHERE ticket=? AND status='pending' RETURNING ticket",accept?'approved':'rejected',item,b.ticket).first())return new Response('Already reviewed.',{status:409})
   }
-  const {results}=await e.DB.prepare("SELECT source,ticket,sent FROM x_queue WHERE status='pending' ORDER BY created LIMIT 100").all()
-  return Response.json({results,connected:Boolean(await get(e,'tokens')),mode:e.X_MODE||'off',last:await get(e,'last'),error:await get(e,'error'),reserved:Number(await get(e,month())||0)/1000})
+  const {n}=await e.DB.prepare("SELECT COUNT(*) n FROM media WHERE approved=1 AND r2_key=id||'.x'").first()
+  const skips=(await sql(e,"SELECT substr(k,14) reason,CAST(v AS INTEGER) n FROM x_state WHERE k LIKE ? ORDER BY n DESC",'skip:'+month()+':%').all()).results
+  const {results}=await e.DB.prepare("SELECT source,ticket,sent,(SELECT v FROM x_state WHERE k='checked:'||source) reason FROM x_queue WHERE status='pending' ORDER BY created LIMIT 100").all()
+  return Response.json({results,imports:n,skips,replies:await repliesOpen(e),connected:Boolean(await get(e,'tokens')),mode:e.X_MODE||'off',last:await get(e,'last'),error:await get(e,'error'),reserved:Number(await get(e,month())||0)/1000})
 }
 
 export function xPanel(){
@@ -249,7 +286,15 @@ async function xReview(action='list',ticket='',item='',notice){
     data=await res.json()
   }catch{return say('Could not confirm the change. Check your password and reload X submissions.')}
   if(data.authorize){location.assign(data.authorize);return}
-  box.textContent='@TheAFArchive · '+(data.connected?'connected':'disconnected')+' · '+data.mode+' · Last check: '+(data.last||'none')+' · Estimated budget used: $'+data.reserved.toFixed(3)+' / $5 · '+(data.error||'')
+  box.textContent='@TheAFArchive · '+(data.connected?'connected':'disconnected')+' · '+data.mode
+  const stat=document.createElement('div')
+  stat.style.cssText='margin:12px 0;padding:16px;background:#171717;border:1px solid #444;border-radius:8px;line-height:1.7;white-space:pre-line'
+  stat.textContent=['Last successful sync · '+(data.last?new Date(data.last).toLocaleString():'none'),
+    'Monthly estimate · $'+data.reserved.toFixed(3)+' of $20 · $'+Math.max(0,20-data.reserved).toFixed(3)+' remaining (UTC)',
+    'Published X imports · '+(data.imports||0)+' · Automatic replies · '+(data.replies&&data.connected?'On':data.reserved>15.8?'Paused to prioritize imports':'Off'),
+    'Skipped this month since tracking began · '+((data.skips||[]).map(x=>x.reason+' ('+x.n+')').join(' · ')||'none'),
+    data.error||''].join('\\n')
+  box.append(stat)
   if(action==='approve'||action==='reject'){
     const done=document.createElement('p')
     done.textContent=action==='approve'?'Approved. The submission link now opens the published item. ':'Submission rejected.'
@@ -260,7 +305,7 @@ async function xReview(action='list',ticket='',item='',notice){
     }
     box.append(done)
   }
-  if(!data.results.length)box.append(' No pending X submissions. Eligible X videos appear automatically in Published media.')
+  if(!data.results.length)box.append(' No pending X submissions. Eligible X media appear automatically in Published media.')
   let recent
   for(const row of data.results){
     const el=tag=>document.createElement(tag)
@@ -269,7 +314,7 @@ async function xReview(action='list',ticket='',item='',notice){
     a.href='https://x.com/i/status/'+row.source;upload.href='/upload'
     for(const anchor of [a,upload,preview]){anchor.target='_blank';anchor.rel='noopener noreferrer';anchor.style.color='#ff625c'}
     a.textContent='View original post ↗';upload.textContent='Upload an authorized file ↗'
-    help.append('X submits a post for review. It does not upload the video. ',upload,' and publish it first, or choose existing media below.')
+    help.append(row.reason?'Skipped · '+row.reason+'. ': 'Awaiting recheck. ',upload,' and publish it first, or choose existing media below.')
     input.placeholder='Search titles or paste an archive item link'
     input.setAttribute('aria-label',input.placeholder)
     input.style.cssText=picker.style.cssText='box-sizing:border-box;display:block;width:100%;max-width:520px;padding:10px;margin:8px 0;background:#161616;color:white;border:1px solid #666'

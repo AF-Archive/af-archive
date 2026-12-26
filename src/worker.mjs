@@ -3,7 +3,7 @@ import { cleanup, removeItem } from './cleanup.mjs'
 import { manageKeys, uploader } from './contributors.mjs'
 import { community } from './community.mjs'
 import { xPlayer, gallery } from './gallery.mjs'
-import { catalog } from "./catalog.mjs";
+import { catalog, xInfo } from "./catalog.mjs";
 
 const CATEGORIES = ["Edits", "Memes", "Photos", "Clips", "GIFs"];
 
@@ -453,6 +453,16 @@ async function handleEdit(request, env) {
   const denied = await checkPassword(request, env, data.password, env.ADMIN_PASSWORD);
   if (denied) return denied;
   if (!data.id || !CATEGORIES.includes(data.category)) return new Response("Bad request", { status: 400 });
+  if(data.categoryOnly){
+    const old=await env.DB.prepare("SELECT title,creator,filename,id,r2_key FROM media WHERE id=? AND approved=1").bind(data.id).first()
+    if(!old)return new Response("Missing",{status:404})
+    const info=xInfo(old)
+    const label={Photos:info?.photos.length>1?'Photo collection':'Photo',Edits:'Edit',Clips:'Clip',GIFs:'GIF',Memes:'Meme'}[data.category]
+    const generated=info&&/^(Clip|Edit|Photo collection|Photo|GIF|Meme) from (@[a-zA-Z0-9_]+|X)( · [0-9]+:[0-9]{2})?$/.test(old.title)
+    const title=generated?old.title.replace(/^[^ ]+( collection)?/,label):old.title
+    const updated=await env.DB.prepare("UPDATE media SET category=?, title=? WHERE id=? AND approved=1 AND title IS ? AND category=? RETURNING title").bind(data.category,title,data.id,old.title,data.previous).first()
+    return updated?Response.json(updated):new Response('Refresh and try again',{status:409})
+  }
   const title = clip(data.title, 300).trim();
   if (!title) return new Response("Please add a title.", { status: 400 });
 
@@ -776,7 +786,7 @@ function renderItem(siteTitle, item, origin) {
   const thumb = item.thumb_key ? "/media/" + escapeHtml(item.thumb_key) : "";
   const isVideo = (MEDIA_TYPES[getExtension(item.r2_key)] || "").startsWith("video/");
   const summary = escapeHtml(item.description || (item.category + (item.creator ? " by " + item.creator : "")));
-  const external = item.r2_key===item.id+'.x' && xPlayer(item.id);
+  const external = item.r2_key===item.id+'.x' && xPlayer(item.id,xInfo(item));
   const preview = external ? "" : thumb || (isVideo ? "" : file);
   const media = external || (isVideo
     ? `<video controls playsinline preload="metadata"${thumb ? ` poster="${thumb}"` : ""} src="${file}${thumb ? "" : "#t=0.001"}"></video>`
@@ -866,7 +876,7 @@ ${title==='AF Archive preview'?'<p style="color:#ff9c82">PRIVATE PREVIEW · Test
 <button onclick="loadPending()">Load pending</button>
 <button id="missingBtn" onclick="generateMissing()">Generate missing thumbnails</button>
 <p id="missingStatus"></p>
-<button id="retryCleanup">Retry pending file removals</button><p id="cleanupStatus" role="status"></p><button id="keys">Contributor keys</button><div id="keyList"></div>${xPanel()}<button id="moderate">Review comments and links</button><div id="community"></div><script defer src="/moderate.js"></script><div id="list"></div><h2>Published media</h2><input id="lookup" aria-label="Search published media" maxlength="160"><button id="searchMedia">Search</button><div id="published"></div>
+<button id="retryCleanup">Retry pending file removals</button><p id="cleanupStatus" role="status"></p><button id="keys">Contributor keys</button><div id="keyList"></div>${xPanel()}<button id="moderate">Review comments and links</button><div id="community"></div><script defer src="/moderate.js"></script><div id="list"></div><h2>Published media</h2><input id="lookup" aria-label="Search published media" maxlength="160"><label><input type="checkbox" id="xOnly" style="width:auto"> Imported from X</label> <button id="searchMedia">Search</button><div id="published"></div>
 <script>${SHARED_JS}${THUMB_JS}
 async function generateMissing() {
   const password = document.getElementById('pw').value;

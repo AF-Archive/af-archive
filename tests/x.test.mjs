@@ -17,7 +17,7 @@ function fixture(type='video'){
   if(path==='users/me')return {data:{id:'1',username:'TheAFArchive'}}
   if(path==='users/1/mentions')return {data:rows,meta:{result_count:rows.length}}
   if(path==='tweets/99')return {data:{id:'99',author_id:'7',attachments:{media_keys:['key']}},includes:{
-   users:[{id:'7',protected:false}],media:[{type,preview_image_url:'https://pbs.twimg.com/a.jpg',duration_ms:600000,media_key:'key'}]}}
+   users:[{id:'7',username:'author',protected:false}],media:[{type,preview_image_url:'https://pbs.twimg.com/a.jpg',duration_ms:600000,media_key:'key'}]}}
   if(path==='tweets'){posts.push(body);return {data:{id:'555'}}}
   throw Error(path)
  }
@@ -26,11 +26,10 @@ function fixture(type='video'){
  return {e,db,rows,posts,api,tick,route}
 }
 test('single reply, opaque link, published media only, no stale redirect',async()=>{
- const {tick,db,posts,route}=fixture('photo')
+ const {tick,db,posts,route,e}=fixture('photo');e.X_MODE='review'
  await tick();assert.equal(posts.length,0);await tick();await tick()
- assert.equal(posts.length,1);assert.equal(posts[0].reply.in_reply_to_tweet_id,'100')
+ assert.equal(posts.length,0)
  const {ticket}=db.prepare('SELECT ticket FROM x_queue').get()
- assert.ok(posts[0].text.includes('/submission/'+ticket))
  const status=()=>route('submission/'+ticket)
  assert.match(await (await status()).text(),/Submitted for review/)
  const link=()=>route('api/x-review',{ticket,action:'approve',item:'https://afarchive.com/item/abc'})
@@ -45,6 +44,7 @@ test('single reply, opaque link, published media only, no stale redirect',async(
 })
 test('STOP, review mode, no historic replies and rejected status',async()=>{
  const {tick,rows,posts,route,e,db}=fixture('photo')
+ e.X_MODE='review'
  rows.push({id:'101',author_id:'5',text:'@TheAFArchive STOP'})
  await tick();await tick();assert.equal(posts.length,0)
  const {ticket}=db.prepare('SELECT ticket FROM x_queue').get()
@@ -57,7 +57,7 @@ test('disabled, wrong identity and exhausted budget cannot post',async()=>{
  await xTick({...e,X_MODE:'off'},()=>assert.fail())
  await assert.rejects(xTick(e,async()=>({data:{id:'5',username:'other'}})))
  await tick()
- db.prepare("UPDATE x_state SET v='4999' WHERE k=?").run(new Date().toISOString().slice(0,7))
+ db.prepare("UPDATE x_state SET v='19999' WHERE k=?").run(new Date().toISOString().slice(0,7))
  await assert.rejects(tick());assert.equal(posts.length,0)
 })
 test('skip private or long media, self and ordinary conversation',async()=>{
@@ -137,7 +137,7 @@ test('X reply includes author handles, cursor replay and final empty page',async
  assert.equal(posts.length,0)
 })
 test('invalid and empty links keep the same submission pending, approval survives reload',async()=>{
- const {tick,route,db}=fixture('photo')
+ const {tick,route,db,e}=fixture('photo');e.X_MODE='review'
  await tick();await tick()
  const list=async()=>(await (await route('api/x-review',{action:'list'})).json()).results
  const [{ticket}]=await list()
@@ -222,4 +222,58 @@ test('comment plus tag on a video publishes once, clean reply and visible opt-ou
  assert.equal(posts.length,1)
  assert.match(posts[0].text,/\/submission\/[a-f0-9-]+$/)
  assert.match(String(await buildProduction()),/To stop automated replies/)
+})
+test('category priority, title hygiene, photo and GIF detection',async()=>{
+ for(const [type,text,caption,category] of [
+ ['video','This edit is incredible','Summer #meme','Edits'],['video','clip','Summer #AFEdit','Clips'],
+ ['video','','Summer #FanEdit','Edits'],['video','#meme','Summer','Memes'],
+ ['photo','','Summer','Photos'],['photo','meme','Summer','Memes'],['animated_gif','','Summer','GIFs']]){
+  const {e,tick,db,rows,api,posts}=fixture(type)
+  rows[0].text+=' '+text
+  await tick()
+  await xTick(e,async(...a)=>{const r=await api(...a);if(r.includes)r.data.text=caption+' https://t.co/a';return r})
+  const row=db.prepare('SELECT * FROM media').get()
+  assert.equal(row.category,category);assert.equal(row.title,'Summer');assert.equal(posts.length,1)
+  await tick();assert.equal(posts.length,1)
+ }
+})
+test('pending albums keep their receipt and render ordered photos with no duplicate reply',async()=>{
+ const {e,tick,db,api,posts,route}=fixture('photo')
+ db.exec(readFileSync('migrations/001-community.sql','utf8'))
+ await tick()
+ db.exec("INSERT INTO x_queue(source,mention,ticket,status,sent) VALUES ('99','100','12345678-1234-1234-1234-123456789012','pending','sent')")
+ await xTick(e,async(...a)=>{
+  const r=await api(...a)
+  if(r.includes){
+   r.data.attachments.media_keys=['a','b']
+   r.includes.media=['b','a'].map(k=>({media_key:k,type:'photo',url:'https://pbs.twimg.com/media/'+k+'.jpg'}))
+  }
+  return r
+ })
+ assert.equal(posts.length,0)
+ const {default:app}=await import('data:text/javascript;base64,'+Buffer.from(buildProduction()).toString('base64'))
+ const get=path=>app.fetch(new Request('https://afarchive.com'+path),e,{})
+ const {items}=await (await get('/api/catalog?source=x')).json()
+ assert.equal(items[0].thumbnail,'https://pbs.twimg.com/media/a.jpg');assert.equal(items[0].x.photos.length,2)
+ assert.match(await (await get('/item/x-99')).text(),/Swipe or scroll · 2 photos/)
+ assert.equal((await route('submission/12345678-1234-1234-1234-123456789012')).headers.get('location'),'/item/x-99')
+})
+test('reserve preserves discovery at $16 and records skipped reasons',async()=>{
+ const {tick,db,posts,route}=fixture()
+ await tick()
+ db.prepare("UPDATE x_state SET v='16000' WHERE k=?").run(new Date().toISOString().slice(0,7))
+ await tick();await tick()
+ const result=await (await route('api/x-review',{action:'list'})).json()
+ assert.equal(result.imports,1);assert.equal(posts.length,0);assert.equal(result.replies,false)
+ assert.equal(result.skips[0].reason,'duplicate')
+})
+test('admin category correction changes fallback title, keeps id, rejects stale overwrite',async()=>{
+ const {tick,db,e}=fixture()
+ await tick();await tick()
+ const {default:app}=await import('data:text/javascript;base64,'+Buffer.from(buildProduction()).toString('base64'))
+ const edit=password=>app.fetch(new Request('https://afarchive.com/api/edit',{method:'POST',headers:{origin:'https://afarchive.com','content-type':'application/json'},body:JSON.stringify({password,id:'x-99',categoryOnly:true,previous:'Clips',category:'Edits'})}),{...e,ADMIN_PASSWORD:'test',RATE_SECRET:'demo'},{})
+ assert.equal((await edit('bad')).status,401)
+ assert.equal((await edit('test')).status,200)
+ assert.equal((await edit('test')).status,409)
+ assert.equal(db.prepare('SELECT title FROM media WHERE id=?').get('x-99').title,'Edit from @author')
 })

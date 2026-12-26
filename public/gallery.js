@@ -12,8 +12,8 @@ function mapItem(record,i){
   const author=record.creator||'Anonymous'
   const key='media:'+record.id
   return {i,file,ext,url:record.url,cat:record.category,group:record.category,
-    title:record.title||'Untitled',tags:record.tags||'',description:record.description||'',
-    author,d:isVideo(ext)?-1:0,pic:record.thumbnail?encodeURI(record.thumbnail):(!isVideo(ext)?file:''),
+    x:record.x,title:(record.x?record.title?.replace(/ · \d+:\d\d$/,''):record.title)||'Untitled',tags:record.tags||'',description:record.description||'',
+    author,d:record.x?(record.x.kind==="video"?-1:0):isVideo(ext)?-1:0,pic:record.thumbnail?encodeURI(record.thumbnail):(!isVideo(ext)?file:''),
     id:record.id,likes:record.likes||0,replies:record.replies||0,recent:record.recent||0,s:state[key]??={}}
 }
 async function loadCatalog(){
@@ -55,7 +55,10 @@ let tab='Library',cat='All',sort='New',view='grid',collection='',results=[],play
 $('.search').insertAdjacentHTML('afterbegin',icon('search'));$('#menu').innerHTML=icon('menu');$('#menu').onclick=()=>$('nav').classList.toggle('open')
 const btn=(a,i,label,k='',on=false)=>'<button title="'+label+'" aria-label="'+label+'" data-act="'+a+'" data-id="'+i+'" class="'+(on?'lit':'')+'">'+icon(k||a)+'</button>'
 function actions(x){let s=x.s;return '<div class="actions">'+btn('heart',x.i,'Like','',s.heart).replace('</button>',x.likes.toLocaleString()+'</button>')+btn('comment',x.i,'Comments').replace('</button>',x.replies+'</button>')+btn('save',x.i,'Bookmark','',s.save).replace('class="','class="spacer ')+(x.ext==='x'?'</div>':'<a title="Download"   aria-label="Download" download="'+esc(x.title)+'.'+x.ext+'" href="'+x.file+'">'+icon('download')+'</a></div>')}  
-function thumb(x){return '<button class=thumb data-act=open data-id="'+x.i+'" aria-label="Open '+esc(x.title)+'">'+(x.pic?'<img loading="lazy" alt="" src="'+x.pic+'">':'<span class=fallback>▶</span>')+'<small>'+(x.d===-1?'▶ '+x.ext.toUpperCase():x.d?Math.floor(x.d/60)+':'+String(x.d%60).padStart(2,'0'):x.ext.toUpperCase())+'</small></button>'}
+function thumb(x){
+ const m=x.x, seconds=m?.seconds
+ const badge=m?.kind==='photo'?(m.photos.length>1?m.photos.length+' PHOTOS':'PHOTO'):m?.kind==='animated_gif'?'GIF':seconds?'▶ '+Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0'):'▶'
+ return '<button class=thumb data-act=open data-id="'+x.i+'" aria-label="Open '+esc(x.title)+'">'+(x.pic?'<img loading="lazy" alt="" src="'+x.pic+'">':'<span class=fallback>▶</span>')+'<small>'+(m?badge+' · X':x.d===-1?'▶ '+x.ext.toUpperCase():x.d?Math.floor(x.d/60)+':'+String(x.d%60).padStart(2,'0'):x.ext.toUpperCase())+'</small></button>'}
 function paint(){
 let tabs=(arr,mobile)=>arr.map(t=>'<button class="'+(t==tab?'on':'')+'" data-tab="'+t+'">'+(mobile?icon(({Library:'grid',Swipe:'swipe',Links:'link',Saved:'save',Upload:'upload'})[t]):'')+t+(!mobile&&t=='Upload'?' ↑':'')+'</button>').join('')
 $('nav').innerHTML=tabs(['Library','Collections','Saved','Links','Upload']);$('footer').innerHTML=tabs(['Library','Swipe','Saved','Links','Upload'],true)
@@ -78,7 +81,7 @@ function stop(){origin=null;let v=$('dialog video');if(v){v.onended=null;v.pause
 dlg.onclose=()=>{stop();dlg.innerHTML='';if(location.hash)history.replaceState(null,'',location.href.split('#')[0])}
 function popup(title,body){stop();dlg.className='narrow';dlg.innerHTML='<div class=row><b>'+title+'</b>'+btn('close',0,'Close')+'</div>'+body;dlg.showModal()}
 function show(x,focus=false){
-stop();playing=x;reply=null;dlg.className=swipe?'swiping':'';dlg.innerHTML='<div class=row>'+btn('prev',0,'Previous')+'<span>'+(queue.indexOf(x)+1)+' / '+queue.length+(swipe?' · SWIPE ↕':'')+'</span>'+btn('next',0,'Next')+btn('close',0,'Close')+'</div>'+(x.ext==='x'?xPlayer(x.id):x.d?'<video class=player  controls autoplay playsinline '+(swipe?'muted':'')+' src="'+x.file+'"></video>':'<img class=player alt="'+esc(x.title)+'" src="'+x.file+'">')+'<div class=detail><h2>'+esc(x.title)+'</h2><div class=muted>'+esc(x.author)+' · '+esc(x.cat)+' · '+x.ext.toUpperCase()+' · '+('<a href="'+esc(x.url)+'">Permalink ↗</a>')+'</div>'+actions(x)+'</div><div class=comments></div>'
+stop();playing=x;reply=null;dlg.className=swipe?'swiping':'';dlg.innerHTML='<div class=row>'+btn('prev',0,'Previous')+'<span>'+(queue.indexOf(x)+1)+' / '+queue.length+(swipe?' · SWIPE ↕':'')+'</span>'+btn('next',0,'Next')+btn('close',0,'Close')+'</div>'+(x.ext==='x'?xPlayer(x.id,x.x):x.d?'<video class=player  controls autoplay playsinline '+(swipe?'muted':'')+' src="'+x.file+'"></video>':'<img class=player alt="'+esc(x.title)+'" src="'+x.file+'">')+'<div class=detail><h2>'+esc(x.title)+'</h2><div class=muted>'+esc(x.author)+' · '+esc(x.cat)+' · '+x.ext.toUpperCase()+' · '+('<a href="'+esc(x.url)+'">Permalink ↗</a>')+'</div>'+actions(x)+'</div><div class=comments></div>'
 if(x.description) $('.detail').insertAdjacentHTML('beforeend','<p class=muted>'+esc(x.description)+'</p>')
 if(x.tags) $('.detail').insertAdjacentHTML('beforeend','<p class=muted>'+esc(x.tags)+'</p>')
 if(x.d&&x.ext!=='x'){

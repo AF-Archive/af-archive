@@ -75,6 +75,7 @@ const published=document.getElementById('published')
 const filter=document.getElementById('lookup')
 async function lookup(offset=0){
   const params=new URLSearchParams({q:filter.value.trim(),limit:24,offset})
+  if(document.getElementById('xOnly').checked)params.set('source','x')
   const res=await fetch('/api/catalog?'+params)
   if(!res.ok){published.textContent='Search failed.';return}
   const {items,nextOffset}=await res.json()
@@ -113,13 +114,35 @@ async function lookup(offset=0){
         const result=await fetch('/api/'+task,{method:'POST',headers:{'Content-Type':'application/json'},
           body:JSON.stringify({...changes,id:item.id,password})})
         if(!result.ok){status.textContent='Change failed. Check the password and fields.';return}
-        if(task==='delete'){card.remove();if((await result.json()).cleanupPending)cleanupNote.textContent='Removed from archive. File cleanup pending.'}
-        else{heading.textContent=changes.title+' · '+item.id;status.textContent='Saved'}
+        if(task==='delete'){wrap.remove();if((await result.json()).cleanupPending)cleanupNote.textContent='Removed from archive. File cleanup pending.'}
+        else{select.value=item.category=changes.category;item.title=changes.title;heading.textContent=changes.title+' · '+item.id;status.textContent='Saved'}
       }
       card.append(button)
     }
     card.append(status)
-    published.append(card)
+    const wrap=document.createElement('section'),row=document.createElement('div')
+    row.style.cssText='display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:18px'
+    if(item.thumbnail){
+      const img=document.createElement('img')
+      img.src=item.thumbnail;img.alt='';img.loading='lazy';img.style.cssText='width:86px;height:56px;object-fit:cover;border-radius:4px'
+      const view=link.cloneNode(false);view.append(img);view.setAttribute('aria-label','Open '+item.title);row.append(view)
+    }
+    const select=fields.category.cloneNode(true),notice=document.createElement('span')
+    select.value=item.category;select.setAttribute('aria-label','Category for '+item.title)
+    notice.setAttribute('role','status')
+    select.onchange=async()=>{
+      select.disabled=true;notice.textContent='Saving…'
+      try{
+        const res=await fetch('/api/edit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:document.getElementById('pw').value,id:item.id,categoryOnly:true,previous:item.category,category:select.value})})
+        if(!res.ok)throw Error()
+        const saved=await res.json()
+        if(fields.title.value===item.title)fields.title.value=saved.title
+        item.title=saved.title;heading.textContent=item.title+' · '+item.id
+        fields.category.value=item.category=select.value;notice.textContent='Saved'
+      }catch{select.value=item.category;notice.textContent='Could not save. Check your password and refresh.'}
+      finally{select.disabled=false}
+    }
+    row.append(select,notice);wrap.append(row,card);published.append(wrap)
   }
   if(nextOffset!=null){
     const button=document.createElement('button')
@@ -128,6 +151,7 @@ async function lookup(offset=0){
     published.append(button)
   }else if(!items.length)published.textContent='No matches'
 }
+document.getElementById('xOnly').onchange=()=>lookup()
 document.getElementById('searchMedia').onclick=()=>lookup()
 
 const cleanupNote=document.getElementById('cleanupStatus')
