@@ -5,7 +5,7 @@ export function gallery(thumbScript) {
 <header><button class="brand" data-tab="Library"><b>AF</b><span>ARCHIVE</span></button><nav></nav><button id="menu" aria-label="Menu"></button></header>
 <section class="hero"><h1>America First Archive</h1><div class="stats"></div></section>
 <div class="tools"><label class="search"><input type=search id=q placeholder="Search titles, tags or creators" aria-label="Search archive"></label><div class=cats></div><div class=sort></div><div class=views></div></div>
-<main class="grid"><p role="status">Loading archive…</p></main><button class="box" id="more" hidden>Load more</button><div class="center muted"><button data-tab="About">About the archive</button></div>
+<main class="grid"><p role="status">Loading archive…</p></main><button class="box" id="more" hidden>Load more</button><div class="center muted"><button data-tab="About">About the archive</button><p style="margin:12px auto 0;padding:16px 0 calc(16px + env(safe-area-inset-bottom));border-top:1px solid var(--line);line-height:1.8;text-wrap:balance">Made for the community by <a href="https://x.com/ThugGroyper" target="_blank" rel="noopener noreferrer" style="color:#ff625c;text-decoration:underline;text-underline-offset:3px">@ThugGroyper</a>.<br>America First did not create or endorse this archive.</p></div>
 <footer></footer><dialog></dialog><div popover=manual id=toast></div>
 <script>
 ${thumbScript}
