@@ -4,10 +4,10 @@ import {DatabaseSync} from 'node:sqlite'
 import {readFileSync} from 'node:fs'
 import {xTick,xRoute,xPanel} from '../src/x.mjs'
 import {buildProduction} from '../scripts/production.mjs'
-function fixture(){
+function fixture(type='video'){
  const db=new DatabaseSync(':memory:')
  db.exec(readFileSync('tests/local.sql','utf8'))
- const e={X_MODE:'live',X_ACCESS_TOKEN:'dummy',MEDIA:{},DB:{prepare(q){
+ const e={X_MODE:'live',X_ACCESS_TOKEN:'dummy',MEDIA:{},DB:{batch(stmts){db.exec('BEGIN');try{stmts.forEach(s=>s.run());db.exec('COMMIT')}catch(err){db.exec('ROLLBACK');throw err}},prepare(q){
   const stmt=db.prepare(q);let args=[]
   return {bind(...a){args=a;return this},first:()=>stmt.get(...args),run:()=>stmt.run(...args),all:()=>({results:stmt.all(...args)})}
  }}}
@@ -17,7 +17,7 @@ function fixture(){
   if(path==='users/me')return {data:{id:'1',username:'TheAFArchive'}}
   if(path==='users/1/mentions')return {data:rows,meta:{result_count:rows.length}}
   if(path==='tweets/99')return {data:{id:'99',author_id:'7',attachments:{media_keys:['key']}},includes:{
-   users:[{id:'7',protected:false}],media:[{type:'video',duration_ms:600000,media_key:'key'}]}}
+   users:[{id:'7',protected:false}],media:[{type,preview_image_url:'https://pbs.twimg.com/a.jpg',duration_ms:600000,media_key:'key'}]}}
   if(path==='tweets'){posts.push(body);return {data:{id:'555'}}}
   throw Error(path)
  }
@@ -26,7 +26,7 @@ function fixture(){
  return {e,db,rows,posts,api,tick,route}
 }
 test('single reply, opaque link, published media only, no stale redirect',async()=>{
- const {tick,db,posts,route}=fixture()
+ const {tick,db,posts,route}=fixture('photo')
  await tick();assert.equal(posts.length,0);await tick();await tick()
  assert.equal(posts.length,1);assert.equal(posts[0].reply.in_reply_to_tweet_id,'100')
  const {ticket}=db.prepare('SELECT ticket FROM x_queue').get()
@@ -44,7 +44,7 @@ test('single reply, opaque link, published media only, no stale redirect',async(
  assert.equal((await route('api/x-review',{},()=>new Response('',{status:401}))).status,401)
 })
 test('STOP, review mode, no historic replies and rejected status',async()=>{
- const {tick,rows,posts,route,e,db}=fixture()
+ const {tick,rows,posts,route,e,db}=fixture('photo')
  rows.push({id:'101',author_id:'5',text:'@TheAFArchive STOP'})
  await tick();await tick();assert.equal(posts.length,0)
  const {ticket}=db.prepare('SELECT ticket FROM x_queue').get()
@@ -137,7 +137,7 @@ test('X reply includes author handles, cursor replay and final empty page',async
  assert.equal(posts.length,0)
 })
 test('invalid and empty links keep the same submission pending, approval survives reload',async()=>{
- const {tick,route,db}=fixture()
+ const {tick,route,db}=fixture('photo')
  await tick();await tick()
  const list=async()=>(await (await route('api/x-review',{action:'list'})).json()).results
  const [{ticket}]=await list()
@@ -186,4 +186,31 @@ test('admin picker blocks empty approval and keeps the request visible on failur
  assert.match(note.textContent,/No published item/)
  assert.equal(box.children.at(-1),card)
  assert.equal(picker.value,'ready')
+})
+test('live X clips appear automatically in catalog, permalink and receipt, without R2',async()=>{
+ const {tick,e,db,posts,route}=fixture()
+ db.exec(readFileSync('migrations/001-community.sql','utf8'))
+ await tick();await tick();await tick()
+ const {ticket,item,status}=db.prepare('SELECT * FROM x_queue').get()
+ assert.equal(status,'approved');assert.equal(item,'x-99')
+ assert.equal(posts.length,1);assert.match(posts[0].text,/Watch this clip/)
+ assert.equal((await route('submission/'+ticket)).headers.get('Location'),'/item/x-99')
+ const {default:app}=await import('data:text/javascript;base64,'+Buffer.from(buildProduction()).toString('base64'))
+ const get=path=>app.fetch(new Request('https://afarchive.com'+path),e,{})
+ const {items}=await (await get('/api/catalog')).json()
+ assert.equal(items.length,1);assert.equal(items[0].thumbnail,'https://pbs.twimg.com/a.jpg')
+ const page=await (await get('/item/x-99')).text()
+ assert.match(page,/twitter-tweet/);assert.match(page,/x.com\/i\/status\/99/);assert.doesNotMatch(page,/download>/)
+ assert.match(await (await get('/')).text(),/function xPlayer/)
+ db.exec('DELETE FROM media')
+ await tick()
+ assert.equal(db.prepare('SELECT count(*) n FROM media').get().n,0)
+})
+test('one-time switch rechecks pending sent video and never revives rejected posts',async()=>{
+ const {tick,db,posts}=fixture()
+ await tick()
+ db.exec("DELETE FROM x_state WHERE k='embedStart'; INSERT INTO x_queue(source,mention,ticket,status,sent) VALUES ('99','100','old','pending','sent'),('88','101','reject','rejected','sent')")
+ await tick()
+ assert.equal((await db.prepare("SELECT status FROM x_queue WHERE ticket='old'").get()).status,'approved')
+ assert.equal(posts.length,0)
 })

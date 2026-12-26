@@ -97,17 +97,35 @@ async function ingest(e,t,me,api){
   if(refs.some(r=>r.type==='retweeted'))return
   const source=t.attachments?.media_keys?.length?t.id:(refs.find(r=>r.type==='quoted')||refs.find(r=>r.type==='replied_to'))?.id
   if(!id(source))return 'no source';if(await sql(e,'SELECT 1 FROM x_queue WHERE source=? OR mention=?',source,t.id).first())return
+  return inspectPost(e,source,api,{uid,mention:t.id})
+}
+async function inspectPost(e,source,api,submission){
   await reserve(e,35)
   let r
-  try{r=await api(e,'tweets/'+source,{expansions:'attachments.media_keys,author_id','user.fields':'protected','media.fields':'type,duration_ms','tweet.fields':'possibly_sensitive,author_id,attachments'})}catch(err){
+  try{r=await api(e,'tweets/'+source,{expansions:'attachments.media_keys,author_id','user.fields':'protected,username','media.fields':'type,duration_ms,preview_image_url','tweet.fields':'possibly_sensitive,author_id,attachments'})}catch(err){
     if(err.message==='X HTTP 404')return
     throw err
   }
   if(r.data?.id!==source||r.data.possibly_sensitive||!r.includes?.users?.some(u=>u.id===r.data.author_id&&u.protected===false))return
   if(!r.includes.media?.some(m=>r.data.attachments?.media_keys?.includes(m.media_key)&&
     (m.type==='photo'||m.type==='animated_gif'||(m.type==='video'&&m.duration_ms>0&&m.duration_ms<=600000))))return
-  await sql(e,'INSERT OR IGNORE INTO x_queue(source,mention,uid,ticket,created,sent) VALUES(?,?,?,?,?,?)',
-    source,t.id,uid,crypto.randomUUID(),Date.now(),e.X_MODE==='live'?'waiting':'off').run();return 'queued'
+  const media=r.includes.media.filter(m=>r.data.attachments.media_keys.includes(m.media_key))
+  const video=media.find(m=>m.type==='video')
+  if(video&&media.some(m=>m.type==='video'&&!(m.duration_ms>0&&m.duration_ms<=600000)))return
+  const publish=video&&e.X_MODE==='live'
+  const statements=[]
+  if(submission)statements.push(sql(e,'INSERT OR IGNORE INTO x_queue(source,mention,uid,ticket,created,sent) VALUES(?,?,?,?,?,?)',source,submission.mention,submission.uid,crypto.randomUUID(),Date.now(),e.X_MODE==='live'?'waiting':'off'))
+  if(publish){
+    const key='x-'+source,author=r.includes.users.find(u=>u.id===r.data.author_id).username
+    const creator=/^[a-z0-9_]{1,15}$/i.test(author||'')?'@'+author:'X'
+    const seconds=Math.ceil(video.duration_ms/1000)
+    const title='Clip from '+creator+' · '+Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0')
+    const poster=video.preview_image_url||''
+    statements.push(sql(e,"INSERT INTO media(id,filename,r2_key,category,tags,description,title,creator,uploaded_at,approved) SELECT ?,?,?,'Clips','X','',?,?,?,1 FROM x_queue WHERE source=? AND status='pending'",key,poster||key,key+'.x',title,creator,Date.now(),source))
+    statements.push(sql(e,"UPDATE x_queue SET status='approved',item=? WHERE source=? AND status='pending'",key,source))
+  }
+  if(statements.length)await e.DB.batch(statements)
+  return publish?'embedded':'queued'
 }
 export async function xTick(e,api=requestX){
   if(!['live','review'].includes(e.X_MODE)||!e.DB||e.PREVIEW_DB||!e.MEDIA||(api===requestX&&!ready(e)))return
@@ -135,6 +153,11 @@ export async function xTick(e,api=requestX){
       me=data.id
       await set(e,'me',me);await set(e,'identity',fingerprint)
     }
+    if(e.X_MODE==='live'&&!await get(e,'embedStart')){
+      const pending=await e.DB.prepare("SELECT source FROM x_queue WHERE status='pending' AND sent='sent' LIMIT 10").all()
+      for(const row of pending.results)if(id(row.source))await inspectPost(e,row.source,api)
+      await set(e,'embedStart','yes')
+    }
     let start=await get(e,'start')
     if(!start){await set(e,'start',new Date(now).toISOString().slice(0,19)+'Z');return}
     const since=await get(e,'since2'),page=await get(e,'page2')
@@ -153,7 +176,7 @@ export async function xTick(e,api=requestX){
     await sql(e,'UPDATE x_state SET v=v-? WHERE k=?',150-rows.length*15,month()).run()
     if(!page&&rows.length)await set(e,'newest',rows[0].id)
     for(const t of rows)await set(e,'result2',await ingest(e,t,me,api)||'filtered')
-    if(rows.length&&r.meta.next_token){await set(e,'page2',r.meta.next_token);await set(e,'last',new Date().toISOString());return}
+    if(rows.length>=10&&r.meta.next_token){await set(e,'page2',r.meta.next_token);await set(e,'last',new Date().toISOString());return}
     const newest=await get(e,'newest')
     if(id(newest))await set(e,'since2',newest)
     await set(e,'page2','')
@@ -164,7 +187,7 @@ export async function xTick(e,api=requestX){
         await reserve(e,200)
         if(!await sql(e,"UPDATE x_queue SET sent='check' WHERE source=? AND sent='waiting' AND status!='rejected' RETURNING source",entry.source).first())continue
         const result=await api(e,'tweets',{},{
-          text:'Submitted for review. This link opens the media once approved: https://afarchive.com/submission/'+entry.ticket+' • Reply STOP to opt out.',
+          text:(entry.status==='approved'?'Watch this clip on AF Archive: ':'Submitted for review: ')+'https://afarchive.com/submission/'+entry.ticket+' • Reply STOP to opt out.',
           reply:{in_reply_to_tweet_id:entry.mention}
         })
         if(id(result.data?.id))await sql(e,"UPDATE x_queue SET sent='sent' WHERE source=?",entry.source).run()
@@ -237,7 +260,7 @@ async function xReview(action='list',ticket='',item='',notice){
     }
     box.append(done)
   }
-  if(!data.results.length)box.append(' No pending X submissions.')
+  if(!data.results.length)box.append(' No pending X submissions. Eligible X videos appear automatically in Published media.')
   let recent
   for(const row of data.results){
     const el=tag=>document.createElement(tag)

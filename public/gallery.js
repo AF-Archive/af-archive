@@ -5,7 +5,7 @@ let state={};try{state=JSON.parse(localStorage.getItem('archive-local-v1'))||{}}
 let timer;function note(msg){let el=$('#toast');el.textContent=msg;el.showPopover();clearTimeout(timer);timer=setTimeout(()=>el.hidePopover(),2400)}
 function persist(){try{localStorage.setItem('archive-local-v1',JSON.stringify(state))}catch{}}
 let visible=48,items=[],groups=[],busy=false,requestNo=0
-const isVideo=ext=>['mp4','webm','m4v','mov'].includes(ext)
+const isVideo=ext=>['x','mp4','webm'  ,'m4v','mov'].includes(ext)
 function mapItem(record,i){
   const file=encodeURI(record.media)
   const ext=file.split('.').pop().toLowerCase()
@@ -54,7 +54,7 @@ dlg.addEventListener('cancel',e=>{if(busy)e.preventDefault()})
 let tab='Library',cat='All',sort='New',view='grid',collection='',results=[],playing=null,queue=[],swipe=false,reply=null,random=[]
 $('.search').insertAdjacentHTML('afterbegin',icon('search'));$('#menu').innerHTML=icon('menu');$('#menu').onclick=()=>$('nav').classList.toggle('open')
 const btn=(a,i,label,k='',on=false)=>'<button title="'+label+'" aria-label="'+label+'" data-act="'+a+'" data-id="'+i+'" class="'+(on?'lit':'')+'">'+icon(k||a)+'</button>'
-function actions(x){let s=x.s;return '<div class="actions">'+btn('heart',x.i,'Like','',s.heart).replace('</button>',x.likes.toLocaleString()+'</button>')+btn('comment',x.i,'Comments').replace('</button>',x.replies+'</button>')+btn('save',x.i,'Bookmark','',s.save).replace('class="','class="spacer ')+'<a title="Download" aria-label="Download" download="'+esc(x.title)+'.'+x.ext+'" href="'+x.file+'">'+icon('download')+'</a></div>'}
+function actions(x){let s=x.s;return '<div class="actions">'+btn('heart',x.i,'Like','',s.heart).replace('</button>',x.likes.toLocaleString()+'</button>')+btn('comment',x.i,'Comments').replace('</button>',x.replies+'</button>')+btn('save',x.i,'Bookmark','',s.save).replace('class="','class="spacer ')+(x.ext==='x'?'</div>':'<a title="Download"   aria-label="Download" download="'+esc(x.title)+'.'+x.ext+'" href="'+x.file+'">'+icon('download')+'</a></div>')}  
 function thumb(x){return '<button class=thumb data-act=open data-id="'+x.i+'" aria-label="Open '+esc(x.title)+'">'+(x.pic?'<img loading="lazy" alt="" src="'+x.pic+'">':'<span class=fallback>▶</span>')+'<small>'+(x.d===-1?'▶ '+x.ext.toUpperCase():x.d?Math.floor(x.d/60)+':'+String(x.d%60).padStart(2,'0'):x.ext.toUpperCase())+'</small></button>'}
 function paint(){
 let tabs=(arr,mobile)=>arr.map(t=>'<button class="'+(t==tab?'on':'')+'" data-tab="'+t+'">'+(mobile?icon(({Library:'grid',Swipe:'swipe',Links:'link',Saved:'save',Upload:'upload'})[t]):'')+t+(!mobile&&t=='Upload'?' ↑':'')+'</button>').join('')
@@ -78,11 +78,11 @@ function stop(){origin=null;let v=$('dialog video');if(v){v.onended=null;v.pause
 dlg.onclose=()=>{stop();dlg.innerHTML='';if(location.hash)history.replaceState(null,'',location.href.split('#')[0])}
 function popup(title,body){stop();dlg.className='narrow';dlg.innerHTML='<div class=row><b>'+title+'</b>'+btn('close',0,'Close')+'</div>'+body;dlg.showModal()}
 function show(x,focus=false){
-stop();playing=x;reply=null;dlg.className=swipe?'swiping':'';dlg.innerHTML='<div class=row>'+btn('prev',0,'Previous')+'<span>'+(queue.indexOf(x)+1)+' / '+queue.length+(swipe?' · SWIPE ↕':'')+'</span>'+btn('next',0,'Next')+btn('close',0,'Close')+'</div>'+(x.d?'<video class=player controls autoplay playsinline '+(swipe?'muted':'')+' src="'+x.file+'"></video>':'<img class=player alt="'+esc(x.title)+'" src="'+x.file+'">')+'<div class=detail><h2>'+esc(x.title)+'</h2><div class=muted>'+esc(x.author)+' · '+esc(x.cat)+' · '+x.ext.toUpperCase()+' · '+('<a href="'+esc(x.url)+'">Permalink ↗</a>')+'</div>'+actions(x)+'</div><div class=comments></div>'
+stop();playing=x;reply=null;dlg.className=swipe?'swiping':'';dlg.innerHTML='<div class=row>'+btn('prev',0,'Previous')+'<span>'+(queue.indexOf(x)+1)+' / '+queue.length+(swipe?' · SWIPE ↕':'')+'</span>'+btn('next',0,'Next')+btn('close',0,'Close')+'</div>'+(x.ext==='x'?xPlayer(x.id):x.d?'<video class=player  controls autoplay playsinline '+(swipe?'muted':'')+' src="'+x.file+'"></video>':'<img class=player alt="'+esc(x.title)+'" src="'+x.file+'">')+'<div class=detail><h2>'+esc(x.title)+'</h2><div class=muted>'+esc(x.author)+' · '+esc(x.cat)+' · '+x.ext.toUpperCase()+' · '+('<a href="'+esc(x.url)+'">Permalink ↗</a>')+'</div>'+actions(x)+'</div><div class=comments></div>'
 if(x.description) $('.detail').insertAdjacentHTML('beforeend','<p class=muted>'+esc(x.description)+'</p>')
 if(x.tags) $('.detail').insertAdjacentHTML('beforeend','<p class=muted>'+esc(x.tags)+'</p>')
-if(x.d){
-$('.detail').insertAdjacentHTML('beforeend','<div class=up><label><input type=checkbox id=autonext> Autoplay</label><span>'+esc(advance(x)?'Up next · '+advance(x).title:'End of queue')+'</span></div>')
+if(x.d&&x.ext!=='x'){
+  $('.detail').insertAdjacentHTML('beforeend','<div class=up><label><input type=checkbox id=autonext> Autoplay</label><span>'+esc(advance(x)?'Up next · '+advance(x).title:'End of queue')+'</span></div>')
 wireVideo(x)
 }
 if(!dlg.open)dlg.showModal();dlg.scrollTop=0;thread();if(focus)commentFocus()
@@ -166,7 +166,7 @@ function setReply(id){
 }
 
 function refresh(){persist();paint();if(playing)$('.detail .actions').outerHTML=actions(playing)}
-function advance(x){return queue.slice(queue.indexOf(x)+1).find(y=>y.d)}
+function advance(x){return queue.slice(queue.indexOf(x)+1).find(y=>y.d&&y.ext!=='x')  }
 function wireVideo(x){
 let v=$('dialog video'),next=advance(x),toggle=$('#autonext')
 toggle.checked=state.auto!==false

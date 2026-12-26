@@ -2,7 +2,7 @@ import { xTick, xRoute, xPanel } from './x.mjs'
 import { cleanup, removeItem } from './cleanup.mjs'
 import { manageKeys, uploader } from './contributors.mjs'
 import { community } from './community.mjs'
-import { gallery } from './gallery.mjs'
+import { xPlayer, gallery } from './gallery.mjs'
 import { catalog } from "./catalog.mjs";
 
 const CATEGORIES = ["Edits", "Memes", "Photos", "Clips", "GIFs"];
@@ -500,7 +500,7 @@ async function handleMissingThumbs(request, env) {
   const denied = await checkPassword(request, env, data.password, env.ADMIN_PASSWORD);
   if (denied) return denied;
   const { results } = await env.DB.prepare(
-    "SELECT id, filename, r2_key FROM media WHERE approved = 1 AND thumb_key IS NULL ORDER BY uploaded_at DESC"
+    "SELECT id, filename, r2_key FROM media WHERE approved = 1 AND thumb_key IS NULL AND r2_key NOT LIKE '%.x' ORDER BY uploaded_at DESC"
   ).all();
   return Response.json((results || []).filter(i => !/\.gif$/i.test(i.r2_key)));
 }
@@ -776,10 +776,11 @@ function renderItem(siteTitle, item, origin) {
   const thumb = item.thumb_key ? "/media/" + escapeHtml(item.thumb_key) : "";
   const isVideo = (MEDIA_TYPES[getExtension(item.r2_key)] || "").startsWith("video/");
   const summary = escapeHtml(item.description || (item.category + (item.creator ? " by " + item.creator : "")));
-  const preview = thumb || (isVideo ? "" : file);
-  const media = isVideo
+  const external = item.r2_key===item.id+'.x' && xPlayer(item.id);
+  const preview = external ? "" : thumb || (isVideo ? "" : file);
+  const media = external || (isVideo
     ? `<video controls playsinline preload="metadata"${thumb ? ` poster="${thumb}"` : ""} src="${file}${thumb ? "" : "#t=0.001"}"></video>`
-    : `<img src="${file}" alt="${title}">`;
+    : `<img src="${file}" alt="${title}">`);
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -820,7 +821,7 @@ ${isChristmas() ? CHRISTMAS_CSS : ""}</style>
   <h1>${title}</h1>
   <div>${escapeHtml(item.description)}</div>
   <div class="muted">${escapeHtml(item.tags)}${item.creator ? " · by " + escapeHtml(item.creator) : ""}</div>
-  <div class="actions"><button id="copy">Copy link</button><a href="${file}" download>Download</a></div>
+  <div class="actions"><button id="copy">Copy link</button>${external?'':'<a href="'+file+'" download>Download</a>'}</div>
 </div>
 <script>
 document.getElementById('copy').onclick = async (e) => {
