@@ -92,7 +92,7 @@ async function ingest(e,t,me,api){
     await sql(e,'INSERT OR IGNORE INTO x_stop VALUES(?)',uid).run()
     return
   }
-  if(!/@TheAFArchive\b/i.test(t.text)||!/^((please )?(archive|submit)( this)?( please)?)?[.! ]*$/i.test(text))return
+  if(!/@TheAFArchive\b/i.test(t.text)||/^(hi|hello|hey)[.! ]*$/i.test(text)||/\b(do not|don['’]t|never)\s+(archive|submit|reply|post)\b/i.test(text))return
   const refs=t.referenced_tweets||t.referenced_posts||[]
   if(refs.some(r=>r.type==='retweeted'))return
   const source=t.attachments?.media_keys?.length?t.id:(refs.find(r=>r.type==='quoted')||refs.find(r=>r.type==='replied_to'))?.id
@@ -187,7 +187,7 @@ export async function xTick(e,api=requestX){
         await reserve(e,200)
         if(!await sql(e,"UPDATE x_queue SET sent='check' WHERE source=? AND sent='waiting' AND status!='rejected' RETURNING source",entry.source).first())continue
         const result=await api(e,'tweets',{},{
-          text:(entry.status==='approved'?'Watch this clip on AF Archive: ':'Submitted for review: ')+'https://afarchive.com/submission/'+entry.ticket+' • Reply STOP to opt out.',
+          text:(entry.status==='approved'?'Watch this clip on AF Archive: ':'Submitted for review: ')+'https://afarchive.com/submission/'+entry.ticket,
           reply:{in_reply_to_tweet_id:entry.mention}
         })
         if(id(result.data?.id))await sql(e,"UPDATE x_queue SET sent='sent' WHERE source=?",entry.source).run()
@@ -214,7 +214,7 @@ export async function xRoute(req,e,auth){
     const headers={'Cache-Control':'no-store','X-Robots-Tag':'noindex','Content-Type':'text/html;charset=utf-8'}
     if(row.status==='approved'&&row.id)return new Response(null,{status:302,headers:{...headers,Location:'/item/'+encodeURIComponent(row.id)}})
     const msg=row.status==='pending'?'Submitted for review</h1><p>Come back to this link after approval to view the media.':'Media unavailable</h1><p>This submission is not public.'
-    return new Response('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>AF Archive</title><body style="background:#100d0e;color:white;font:18px system-ui;text-align:center;padding:18vh 6vw"><a style="color:#ff625c" href="/">AF ARCHIVE</a><h1>'+msg+'</p>',{headers})
+    return new Response('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>AF Archive</title><body style="background:#100d0e;color:white;font:18px system-ui;text-align:center;padding:18vh 6vw"><a style="color:#ff625c" href="/">AF ARCHIVE</a><h1>'+msg+'</p><small>To stop automated replies, reply STOP to @TheAFArchive on X.</small>',{headers})
   }
   if(req.method!=='POST'||req.headers.get('Origin')!==new URL(req.url).origin)return missing()
   const b=await req.json().catch(()=>null)

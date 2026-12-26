@@ -214,3 +214,12 @@ test('one-time switch rechecks pending sent video and never revives rejected pos
  assert.equal((await db.prepare("SELECT status FROM x_queue WHERE ticket='old'").get()).status,'approved')
  assert.equal(posts.length,0)
 })
+test('comment plus tag on a video publishes once, clean reply and visible opt-out',async()=>{
+ const {tick,db,posts,rows}=fixture()
+ rows[0].text='@Creator This is awesome! @TheAFArchive'
+ await tick();await tick();await tick()
+ assert.equal(db.prepare('SELECT status FROM x_queue').get().status,'approved')
+ assert.equal(posts.length,1)
+ assert.match(posts[0].text,/\/submission\/[a-f0-9-]+$/)
+ assert.match(String(await buildProduction()),/To stop automated replies/)
+})
