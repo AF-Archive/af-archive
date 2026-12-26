@@ -36,7 +36,9 @@ async function previewFetch(request,env,ctx){
     !env.RATE_SECRET||!env.PREVIEW_PASSWORD||env.PREVIEW_PASSWORD===env.ADMIN_PASSWORD)return unavailable()
   if(!['GET','HEAD'].includes(request.method)&&request.headers.get('Origin')!==url.origin)return unavailable()
   const page=['/','/index.html','/admin','/upload'].includes(url.pathname)
-  const privateHeaders={'Cache-Control':'no-store','X-Robots-Tag':'noindex, nofollow','Referrer-Policy':'no-referrer'}
+  // A no-referrer policy makes Chrome send Origin: null on form POSTs.
+  // Keep the strict origin check and send referrers only within the preview.
+  const privateHeaders={'Cache-Control':'no-store','X-Robots-Tag':'noindex, nofollow','Referrer-Policy':'same-origin'}
   function promptPage(wrong=false){
     return new Response(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Private preview · AF Archive</title>
@@ -86,7 +88,7 @@ ${wrong?'<p role="alert">Preview password did not match. Try again.</p>':''}
   const headers=new Headers(response.headers)
   headers.set('Cache-Control','private, no-store')
   headers.set('X-Robots-Tag','noindex, nofollow')
-  headers.set('Referrer-Policy','no-referrer')
+  headers.set('Referrer-Policy','same-origin')
   return new Response(response.body,{status:response.status,headers})
 }
 
