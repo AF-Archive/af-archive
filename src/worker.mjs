@@ -2,7 +2,7 @@ import { xTick, xRoute, xPanel } from './x.mjs'
 import { cleanup, removeItem } from './cleanup.mjs'
 import { manageKeys, uploader } from './contributors.mjs'
 import { community } from './community.mjs'
-import { xPlayer, gallery } from './gallery.mjs'
+import { xPlayer, gallery, enableAlbums } from './gallery.mjs'
 import { catalog, xInfo } from "./catalog.mjs";
 
 const CATEGORIES = ["Edits", "Memes", "Photos", "Clips", "GIFs"];
@@ -834,6 +834,7 @@ ${isChristmas() ? CHRISTMAS_CSS : ""}</style>
   <div class="actions"><button id="copy">Copy link</button>${external?'':'<a href="'+file+'" download>Download</a>'}</div>
 </div>
 <script>
+${external?'('+enableAlbums.toString()+')();':''}
 document.getElementById('copy').onclick = async (e) => {
   const link = location.origin + location.pathname;
   try {

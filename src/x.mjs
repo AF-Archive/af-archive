@@ -210,7 +210,7 @@ export async function xTick(e,api=requestX){
     await sql(e,'UPDATE x_state SET v=v-? WHERE k=?',150-rows.length*15,month()).run()
     if(!page&&rows.length)await set(e,'newest',rows[0].id)
     for(const t of rows)await outcome(e,await ingest(e,t,me,api))
-    if(rows.length>=10&&r.meta.next_token){await set(e,'page2',r.meta.next_token);await set(e,'last',new Date().toISOString());return}
+    if(rows.length>=10&&r.meta.next_token){await set(e,'page2',r.meta.next_token);await set(e,'error','');await set(e,'last',new Date().toISOString());return}
     const newest=await get(e,'newest')
     if(id(newest))await set(e,'since2',newest)
     await set(e,'page2','')
@@ -266,7 +266,8 @@ export async function xRoute(req,e,auth){
   const {n}=await e.DB.prepare("SELECT COUNT(*) n FROM media WHERE approved=1 AND r2_key=id||'.x'").first()
   const skips=(await sql(e,"SELECT substr(k,14) reason,CAST(v AS INTEGER) n FROM x_state WHERE k LIKE ? ORDER BY n DESC",'skip:'+month()+':%').all()).results
   const {results}=await e.DB.prepare("SELECT source,ticket,sent,(SELECT v FROM x_state WHERE k='checked:'||source) reason FROM x_queue WHERE status='pending' ORDER BY created LIMIT 100").all()
-  return Response.json({results,imports:n,skips,replies:await repliesOpen(e),connected:Boolean(await get(e,'tokens')),mode:e.X_MODE||'off',last:await get(e,'last'),error:await get(e,'error'),reserved:Number(await get(e,month())||0)/1000})
+  const {waiting}=await sql(e,"SELECT COUNT(*) waiting FROM x_queue q JOIN media m ON m.id=q.item AND m.approved=1 WHERE sent='waiting' AND status='approved' AND uid NOT IN(SELECT uid FROM x_stop) AND created>?",Date.now()-86400000).first()
+  return Response.json({results,waiting,catchingUp:Boolean(await get(e,'page2')),imports:n,skips,replies:await repliesOpen(e),connected:Boolean(await get(e,'tokens')),mode:e.X_MODE||'off',last:await get(e,'last'),error:await get(e,'error'),reserved:Number(await get(e,month())||0)/1000})
 }
 
 export function xPanel(){
@@ -292,6 +293,7 @@ async function xReview(action='list',ticket='',item='',notice){
   stat.textContent=['Last successful sync · '+(data.last?new Date(data.last).toLocaleString():'none'),
     'Monthly estimate · $'+data.reserved.toFixed(3)+' of $20 · $'+Math.max(0,20-data.reserved).toFixed(3)+' remaining (UTC)',
     'Published X imports · '+(data.imports||0)+' · Automatic replies · '+(data.replies&&data.connected?'On':data.reserved>15.8?'Paused to prioritize imports':'Off'),
+    (data.catchingUp?'Catching up on older mentions · ':'')+'Replies waiting · '+(data.waiting||0),
     'Skipped this month since tracking began · '+((data.skips||[]).map(x=>x.reason+' ('+x.n+')').join(' · ')||'none'),
     data.error||''].join('\\n')
   box.append(stat)

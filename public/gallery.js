@@ -378,7 +378,7 @@ if(act=='remove')thread('remove',{comment:id})
 
 })
 q.oninput=browse
-document.addEventListener('keydown',e=>{if(!playing||e.target.closest('textarea,input,video'))return;if(['ArrowRight','ArrowLeft','ArrowDown','ArrowUp'].includes(e.key)){e.preventDefault();move(['ArrowRight','ArrowDown'].includes(e.key)?1:-1)}})
+document.addEventListener('keydown',e=>{if(!playing||e.target.closest('textarea,input,video,[data-album]'))return;if(['ArrowRight','ArrowLeft','ArrowDown','ArrowUp'].includes(e.key)){e.preventDefault();move(['ArrowRight','ArrowDown'].includes(e.key)?1:-1)}})
 let origin
 dlg.addEventListener('touchstart',e=>{origin=playing&&swipe&&!e.target.closest('.detail,.comments,.row')?e.touches[0]:null},{passive:true})
 dlg.addEventListener('touchend',e=>{if(!origin||!playing)return;let dy=origin.clientY-e.changedTouches[0].clientY;if(Math.abs(dy)>65&&Math.abs(dy)>Math.abs(origin.clientX-e.changedTouches[0].clientX))move(Math.sign(dy));origin=null})

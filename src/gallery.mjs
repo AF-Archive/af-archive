@@ -3,8 +3,31 @@ export function xPlayer(key,info){
   const url='https://x.com/i/status/'+key.slice(2)
   const src='https://platform.twitter.com/embed/Tweet.html?dnt=true&amp;theme=dark&amp;conversation=none&amp;id='+key.slice(2)
   const photos=info?.photos?.filter(u=>/^https:\/\/pbs\.twimg\.com\/[a-zA-Z0-9_.\/-]+$/.test(u))||[]
-  const album=photos.length>1?'<div style="text-align:center"><small>Swipe or scroll · '+photos.length+' photos</small><div tabindex="0" role="region" aria-label="Photo album" style="display:flex;overflow-x:auto;scroll-snap-type:x mandatory;width:100%">'+photos.map((u,i)=>'<img referrerpolicy="no-referrer" loading="lazy" style="flex:0 0 100%;width:100%;height:55dvh;object-fit:contain;scroll-snap-align:start" alt="Photo '+(i+1)+' of '+photos.length+'" src="'+u+'">').join('')+'</div></div>':''
+  const album=photos.length>1?'<div data-album style="text-align:center"><div style="display:flex;align-items:center;justify-content:center;gap:15px;padding:6px"><button type="button" style="padding:10px" aria-label="Previous photo" data-photo="-1">‹</button><small aria-live="polite">Photo 1 of '+photos.length+'</small><button type="button" style="padding:10px" aria-label="Next photo" data-photo="1">›</button></div><div tabindex="0" role="region" aria-label="Photo album" style="display:flex;overflow-x:auto;scroll-snap-type:x mandatory;width:100%">'+photos.map((u,i)=>'<img referrerpolicy="no-referrer" loading="eager" style="flex:0 0 100%;width:100%;height:55dvh;object-fit:contain;scroll-snap-align:start" alt="Photo '+(i+1)+' of '+photos.length+'" src="'+u+'">').join('')+'</div></div>':''
   return album+(album?'<details><summary>Original post on X</summary>':'')+'<iframe class="player" title="X post" allow="fullscreen; picture-in-picture" referrerpolicy="no-referrer" style="border:0;width:100%;height:72dvh;max-width:550px;margin:auto;display:block" src="'+src+'"></iframe>'+(album?'</details>':'')+'<a style="color:#ff625c;padding:8px 0" href="'+url+'" target="_blank" rel="noopener noreferrer">View original on X ↗</a><small>To stop automated replies, reply STOP to @TheAFArchive on X.</small>'
+}
+export function enableAlbums(){
+  function step(album,n){
+    const rail=album.querySelector('[role=region]')
+    const count=rail.children.length
+    const i=Math.round(rail.scrollLeft/rail.clientWidth)
+    rail.scrollLeft=((i+n+count)%count)*rail.clientWidth
+  }
+  document.addEventListener('scroll',e=>{
+    const rail=e.target
+    if(!rail.matches?.('[data-album] [role=region]'))return
+    rail.closest('[data-album]').querySelector('small').textContent='Photo '+(1+Math.round(rail.scrollLeft/rail.clientWidth))+' of '+rail.children.length
+  },true)
+  document.addEventListener('click',e=>{
+    const button=e.target.closest('[data-photo]')
+    if(button)step(button.closest('[data-album]'),Number(button.dataset.photo))
+  })
+  document.addEventListener('keydown',e=>{
+    const album=e.target.closest('[data-album]')
+    if(!album||!['ArrowLeft','ArrowRight'].includes(e.key))return
+    e.preventDefault()
+    step(album,e.key==='ArrowLeft'?-1:1)
+  })
 }
 export function gallery(thumbScript) {
   return `<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><title>America First Archive</title>
@@ -17,6 +40,7 @@ export function gallery(thumbScript) {
 <footer></footer><dialog></dialog><div popover=manual id=toast></div>
 <script>
 ${xPlayer.toString()}
+;(${enableAlbums.toString()})();
 ${thumbScript}
 </script>
 <script defer src="/gallery.js"></script></body></html>`

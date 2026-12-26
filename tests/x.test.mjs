@@ -25,7 +25,7 @@ function fixture(type='video'){
  const route=(p,b,auth=()=>null)=>xRoute(new Request('https://afarchive.com/'+p,b?{method:'POST',headers:{origin:'https://afarchive.com'},body:JSON.stringify(b)}:{}),e,auth)
  return {e,db,rows,posts,api,tick,route}
 }
-test('single reply, opaque link, published media only, no stale redirect',async()=>{
+test('review mode, opaque link, published media only, no stale redirect',async()=>{
  const {tick,db,posts,route,e}=fixture('photo');e.X_MODE='review'
  await tick();assert.equal(posts.length,0);await tick();await tick()
  assert.equal(posts.length,0)
@@ -255,7 +255,7 @@ test('pending albums keep their receipt and render ordered photos with no duplic
  const get=path=>app.fetch(new Request('https://afarchive.com'+path),e,{})
  const {items}=await (await get('/api/catalog?source=x')).json()
  assert.equal(items[0].thumbnail,'https://pbs.twimg.com/media/a.jpg');assert.equal(items[0].x.photos.length,2)
- assert.match(await (await get('/item/x-99')).text(),/Swipe or scroll · 2 photos/)
+ assert.match(await (await get('/item/x-99')).text(),/Photo 1 of 2/)
  assert.equal((await route('submission/12345678-1234-1234-1234-123456789012')).headers.get('location'),'/item/x-99')
 })
 test('reserve preserves discovery at $16 and records skipped reasons',async()=>{
@@ -276,4 +276,24 @@ test('admin category correction changes fallback title, keeps id, rejects stale 
  assert.equal((await edit('test')).status,200)
  assert.equal((await edit('test')).status,409)
  assert.equal(db.prepare('SELECT title FROM media WHERE id=?').get('x-99').title,'Edit from @author')
+})
+test('catch-up clears an old budget warning and tracks pending replies',async()=>{
+ const {e,tick,db,api,rows,route,posts}=fixture()
+ await tick()
+ db.exec("INSERT OR REPLACE INTO x_state VALUES('error','Monthly X allowance reached')")
+ await xTick(e,async(...a)=>{
+   if(a[1].endsWith('/mentions'))return {data:Array.from({length:10},(_,i)=>({...rows[0],id:String(200-i)})),meta:{result_count:10,next_token:'remaining'}}
+   return api(...a)
+ })
+ const stats=await (await route('api/x-review',{action:'list'})).json()
+ assert.equal(stats.error,'');assert.equal(stats.catchingUp,true);assert.equal(stats.waiting,1)
+ rows.length=0
+ await tick();await tick();assert.equal(posts.length,1)
+})
+test('live photo import honors a STOP before the receipt',async()=>{
+ const {tick,posts,rows,db}=fixture('photo')
+ rows.push({id:'101',author_id:'5',text:'@TheAFArchive STOP'})
+ await tick();await tick()
+ assert.equal(posts.length,0)
+ assert.equal(db.prepare('SELECT category FROM media').get().category,'Photos')
 })
