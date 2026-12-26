@@ -65,6 +65,7 @@ $('nav').innerHTML=tabs(['Library','Collections','Saved','Links','Upload']);$('f
 const stat=(count,label)=>'<span>'+count+' '+label+(count===1?'':'S')+'</span>'
 $('.stats').innerHTML=stat(items.length,'FILE')+stat(items.filter(x=>x.d).length,'VIDEO')+stat(new Set(items.map(x=>x.author)).size,'CREATOR')
 for(let [key,arr,val] of [['cats',['All','Clips','Edits','Photos','Memes','GIFs'],cat],['sort',['Hot','New','Top','Random'],sort],['views',['grid','list'],view]])$('.'+key).innerHTML=arr.map(v=>'<button data-'+key+'="'+v+'" aria-label="'+v+'" aria-pressed="'+(v==val)+'" class="'+(v==val?'on':'')+'">'+(key=='views'?icon(v):v)+'</button>').join('')
+$('#sortName').textContent=sort
 results=items.filter(x=>(tab!='Saved'||x.s.save)&&(!collection||x.group==collection)&&(cat=='All'||cat==x.cat)&&q.value.toLowerCase().trim().split(/\s+/).every(w=>[x.title,x.group,x.author,x.cat,x.ext,x.tags,x.description].join(' ').toLowerCase().includes(w)))
 if(sort==='Hot')results.sort((a,b)=>b.recent-a.recent)
 if(sort==='Top')results.sort((a,b)=>b.likes-a.likes)
@@ -355,7 +356,16 @@ async function links(){
 
 function reset(){visible=48;q.value='';tab='Library';collection='';cat='All';sort='New';window.scrollTo(0,0)}
 function browse(){visible=48;window.scrollTo(0,$('.hero').offsetHeight);paint()}
+function hideSort(restore){
+ const menu=$('.sortMenu')
+ if(!menu?.open)return
+ menu.open=false
+ if(restore)menu.querySelector('summary').focus({preventScroll:true})
+}
+document.addEventListener('keydown',e=>{if(e.key==='Escape')hideSort(true)})
+document.addEventListener('focusin',e=>{if(!e.target.closest('.sortMenu'))hideSort(false)})
 document.addEventListener('click',e=>{
+if(!e.target.closest('.sortMenu'))hideSort(false)
 let b=e.target.closest('button');if(!b)return
 let {tab:t,act,id,cats,sort:order,views,group}=b.dataset
 if(b.id!='menu')$('nav').classList.remove('open')
@@ -366,7 +376,7 @@ if(t=='Swipe'){queue=results.filter(x=>x.d);if(!queue.length)return note('No vid
 if(t=='Collections')return popup('Collections','<form>'+groups.map(g=>'<button type=button class=box data-group="'+esc(g)+'">'+esc(g)+' · '+items.filter(x=>x.group==g).length+'</button>').join('')+'</form>')
 if(group){dlg.close();reset();collection=group;tab='Collections';return browse()}
 if(t){reset();tab=t;return paint()}
-if(cats||order||views){cat=cats||cat;sort=order||sort;view=views||view;if(order=='Random')random=items.map(()=>Math.random());return browse()}
+if(cats||order||views){if(order)hideSort(true);cat=cats||cat;sort=order||sort;view=views||view;if(order=='Random')random=items.map(()=>Math.random());return browse()}
 let x=items[id]
 if(act=='close'&&!busy)dlg.close()
 if(act=='next'||act=='prev')move(act=='next'?1:-1)

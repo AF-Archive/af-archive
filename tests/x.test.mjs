@@ -297,3 +297,38 @@ test('live photo import honors a STOP before the receipt',async()=>{
  assert.equal(posts.length,0)
  assert.equal(db.prepare('SELECT category FROM media').get().category,'Photos')
 })
+test('a new tag gets the original receipt once, repeated polls and rapid tags do not spam',async()=>{
+ const {tick,db,rows,posts}=fixture()
+ await tick();await tick()
+ rows[0].id='101';rows[0].author_id='6'
+ await tick();await tick()
+ rows[0].id='102';await tick()
+ assert.equal(posts.length,2)
+ assert.equal(posts[1].reply.in_reply_to_tweet_id,'101')
+ assert.equal(posts[1].text,'Already archived! '+posts[0].text.split(' ').at(-1))
+ assert.equal(db.prepare('SELECT COUNT(*) n FROM media').get().n,1)
+ db.exec('DELETE FROM media')
+ rows[0].id='103';rows[0].author_id='8';await tick()
+ assert.equal(posts.length,2)
+})
+test('a second X post reusing the same media keys gets the original link',async()=>{
+ const {tick,db,rows,posts,e,api}=fixture()
+ await tick();await tick()
+ rows[0].id='103';rows[0].referenced_posts[0].id='88'
+ await xTick(e,async(env,path,...args)=>{
+   if(path!=='tweets/88')return api(env,path,...args)
+   const result=await api(env,'tweets/99',...args)
+   result.data.id='88';return result
+ })
+ assert.equal(db.prepare('SELECT COUNT(*) n FROM media').get().n,1)
+ assert.equal(posts.length,2);assert.match(posts[1].text,/Already archived/)
+})
+test('duplicate responses honor opt-out and the read reserve',async()=>{
+ const {tick,db,rows,posts}=fixture()
+ await tick();await tick()
+ rows[0].id='101';rows.push({id:'102',author_id:'5',text:'@TheAFArchive STOP'})
+ await tick();assert.equal(posts.length,1)
+ rows[0].id='104';rows[0].author_id='7'
+ db.prepare("UPDATE x_state SET v='16000' WHERE k=?").run(new Date().toISOString().slice(0,7))
+ await tick();assert.equal(posts.length,1)
+})

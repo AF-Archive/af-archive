@@ -72,6 +72,7 @@ async function finishAuth(req,e){
 async function setup(env){
   for(const q of [
     'CREATE TABLE IF NOT EXISTS x_state(k TEXT PRIMARY KEY,v TEXT NOT NULL)',
+    'CREATE TABLE IF NOT EXISTS x_duplicates(mention TEXT PRIMARY KEY,uid TEXT,source TEXT,created INTEGER,sent TEXT DEFAULT "waiting")',
     'CREATE TABLE IF NOT EXISTS x_stop(uid TEXT PRIMARY KEY)',
     'CREATE TABLE IF NOT EXISTS x_queue(source TEXT PRIMARY KEY,mention TEXT UNIQUE,uid TEXT,ticket TEXT UNIQUE,status TEXT DEFAULT "pending",item TEXT,sent TEXT DEFAULT "waiting",created INTEGER)'
   ])await env.DB.prepare(q.replaceAll('"',"'")).run()
@@ -105,6 +106,20 @@ function classify(kind,comment,caption){
   }
   return hint(comment,false)||hint(caption,true)||({video:'Clips',photo:'Photos',animated_gif:'GIFs'})[kind]
 }
+// Only a distinct request may get a receipt. Never revive a removed item.
+async function duplicate(e,source,mention,uid){
+  if(e.X_MODE==='live')await sql(e,`INSERT OR IGNORE INTO x_duplicates(mention,uid,source,created)
+    SELECT ?,?,q.source,? FROM x_queue q JOIN media m ON m.id=q.item
+    WHERE q.source=? AND q.status='approved' AND m.approved=1 AND q.mention<>?
+    AND NOT EXISTS(SELECT 1 FROM x_queue WHERE mention=?)
+    AND NOT (q.uid=? AND q.sent='waiting')
+    AND NOT EXISTS(SELECT 1 FROM x_duplicates WHERE source=q.source AND uid=? AND created>?)
+    AND NOT EXISTS(SELECT 1 FROM x_stop WHERE uid=?)`,mention,uid,Date.now(),source,mention,mention,uid,uid,Date.now()-86400000,uid).run()
+  return 'duplicate'
+}
+const duplicatesSQL=`SELECT d.mention,q.ticket FROM x_duplicates d JOIN x_queue q ON q.source=d.source
+  JOIN media m ON m.id=q.item WHERE d.sent='waiting' AND d.created>? AND m.approved=1
+  AND q.status='approved' AND d.uid NOT IN(SELECT uid FROM x_stop) ORDER BY d.created`
 async function ingest(e,t,me,api){
   if(!id(t.id)||!id(t.author_id)||t.author_id===me)return 'self'
   const uid=t.author_id
@@ -117,7 +132,9 @@ async function ingest(e,t,me,api){
   const refs=t.referenced_tweets||t.referenced_posts||[]
   if(refs.some(r=>r.type==='retweeted'))return 'repost'
   const source=t.attachments?.media_keys?.length?t.id:(refs.find(r=>r.type==='quoted')||refs.find(r=>r.type==='replied_to'))?.id
-  if(!id(source))return 'no source';if(await sql(e,'SELECT 1 FROM x_queue WHERE source=? OR mention=?',source,t.id).first())return 'duplicate'
+  if(!id(source))return 'no source'
+  if(await sql(e,'SELECT 1 FROM x_queue WHERE source=? OR mention=?',source,t.id).first())return duplicate(e,source,t.id,uid)
+  if(await sql(e,'SELECT 1 FROM x_duplicates WHERE mention=?',t.id).first())return 'duplicate'
   return inspectPost(e,source,api,{uid,mention:t.id,text})
 }
 async function inspectPost(e,source,api,submission){
@@ -142,6 +159,10 @@ async function inspectPost(e,source,api,submission){
   const statements=[]
   if(submission)statements.push(sql(e,'INSERT OR IGNORE INTO x_queue(source,mention,uid,ticket,created,sent) VALUES(?,?,?,?,?,?)',source,submission.mention,submission.uid,crypto.randomUUID(),Date.now(),e.X_MODE==='live'?'waiting':'off'))
   if(publish){
+    // A reused X media set is the same submission even if the post ID changes.
+    const asset='asset:'+JSON.stringify([...keys].sort())
+    const original=await get(e,asset)
+    if(original&&original!==source&&submission)return duplicate(e,original,submission.mention,submission.uid)
     const key='x-'+source
     const creator=/^[a-z0-9_]{1,15}$/.test(author.username||'')?'@'+author.username:'X'
     const clean=String(r.data.text||'').replace(/https?:\/\/\S+|(?:^|\s)[#@]\S+|[\u202a-\u202e\u2066-\u2069]/gi,' ').replace(/\s+/g,' ').trim()
@@ -153,6 +174,7 @@ async function inspectPost(e,source,api,submission){
     const meta=JSON.stringify({kind,photos,poster:photos[0]||safe(main.preview_image_url),seconds:kind==='video'?Math.ceil(main.duration_ms/1000):0,generated})
     statements.push(sql(e,"INSERT INTO media(id,filename,r2_key,category,tags,description,title,creator,uploaded_at,approved) SELECT ?,?,?,?,'X','',?,?,?,1 FROM x_queue WHERE source=? AND status='pending'",key,meta,key+'.x',category,title,creator,Date.now(),source))
     statements.push(sql(e,"UPDATE x_queue SET status='approved',item=? WHERE source=? AND status='pending'",key,source))
+    statements.push(sql(e,"INSERT OR IGNORE INTO x_state(k,v) SELECT ?,source FROM x_queue WHERE source=? AND status='approved'",asset,source))
   }
   if(statements.length)await e.DB.batch(statements)
   return publish?'embedded':'queued'
@@ -228,6 +250,19 @@ export async function xTick(e,api=requestX){
         })
         if(id(result.data?.id))await sql(e,"UPDATE x_queue SET sent='sent' WHERE source=?",entry.source).run()
       }
+      if(pending.results.length<5&&await repliesOpen(e)){
+        const repeats=await sql(e,duplicatesSQL+' LIMIT ?',now-86400000,5-pending.results.length).all()
+        for(const row of repeats.results){
+          if(!await repliesOpen(e))break
+          await reserve(e,200)
+          if(!await sql(e,"UPDATE x_duplicates SET sent='check' WHERE mention=? AND sent='waiting' RETURNING mention",row.mention).first())continue
+          const result=await api(e,'tweets',{},{
+            text:'Already archived! https://afarchive.com/submission/'+row.ticket,
+            reply:{in_reply_to_tweet_id:row.mention}
+          })
+          if(id(result.data?.id))await sql(e,"UPDATE x_duplicates SET sent='sent' WHERE mention=?",row.mention).run()
+        }
+      }
     }
     await set(e,'last',new Date().toISOString())
     await set(e,'error','')
@@ -268,7 +303,8 @@ export async function xRoute(req,e,auth){
   const skips=(await sql(e,"SELECT substr(k,14) reason,CAST(v AS INTEGER) n FROM x_state WHERE k LIKE ? ORDER BY n DESC",'skip:'+month()+':%').all()).results
   const {results}=await e.DB.prepare("SELECT source,ticket,sent,(SELECT v FROM x_state WHERE k='checked:'||source) reason FROM x_queue WHERE status='pending' ORDER BY created LIMIT 100").all()
   const {waiting}=await sql(e,"SELECT COUNT(*) waiting FROM x_queue q JOIN media m ON m.id=q.item AND m.approved=1 WHERE sent='waiting' AND status='approved' AND uid NOT IN(SELECT uid FROM x_stop) AND created>?",Date.now()-86400000).first()
-  return Response.json({results,waiting,catchingUp:Boolean(await get(e,'page2')),imports:n,skips,replies:await repliesOpen(e),connected:Boolean(await get(e,'tokens')),mode:e.X_MODE||'off',last:await get(e,'last'),error:await get(e,'error'),reserved:Number(await get(e,month())||0)/1000})
+  const repeats=await sql(e,'SELECT COUNT(*) n FROM ('+duplicatesSQL+')',Date.now()-86400000).first()
+  return Response.json({results,waiting:waiting+repeats.n,catchingUp:Boolean(await get(e,'page2')),imports:n,skips,replies:await repliesOpen(e),connected:Boolean(await get(e,'tokens')),mode:e.X_MODE||'off',last:await get(e,'last'),error:await get(e,'error'),reserved:Number(await get(e,month())||0)/1000})
 }
 
 export function xPanel(){

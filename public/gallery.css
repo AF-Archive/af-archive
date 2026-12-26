@@ -197,3 +197,19 @@ body{padding-bottom:90px}
 .actions a{max-width:100%}
 .thumb .fallback{font-size:26px;color:#aaa}
 @media(max-width:430px){.actions{gap:5px}.actions>*{min-width:25px}.actions a{display:inline-flex}}
+
+.sortMenu{position:relative;margin-left:auto}
+.sortMenu summary{cursor:pointer;list-style:none;display:flex;align-items:center;gap:9px;padding:6px 12px;min-height:35px;border:1px solid #858585;border-radius:3px;font-weight:bold;background:#101010}
+.sortMenu summary::-webkit-details-marker{display:none}
+.sortMenu summary:hover,.sortMenu[open] summary{border-color:#eee}
+.sortMenu[open] svg{color:#ff625c}
+.sortMenu .sort{position:absolute;top:calc(100% + 7px);right:0;display:grid;gap:4px;padding:6px;width:148px;border:1px solid #555;background:#111;border-radius:5px;box-shadow:0 8px 22px #000b;z-index:5}
+.sortMenu .sort button{justify-content:flex-start;min-height:41px;text-align:left;border-color:transparent}
+.sortMenu .sort button:hover:not(.on){background:#292929}
+@media(max-width:760px){
+ .tools .cats{border-bottom:1px solid #555;padding-bottom:9px}
+ .sortMenu{margin-left:0}
+ .sortMenu summary{font-size:12px;min-height:36px;padding:6px 10px}
+ .sortMenu .sort{left:0;right:auto}
+ .sortMenu .sort button{font-size:14px;min-height:44px}
+}
