@@ -1,8 +1,8 @@
 export function xPlayer(key){
   if(!/^x-[0-9]{1,19}$/.test(key))return ''
   const url='https://x.com/i/status/'+key.slice(2)
-  const doc='<body style="margin:0;background:#080808;color:white"><blockquote class="twitter-tweet" data-theme="dark" data-dnt="true" data-align="center" data-conversation="none"><a style="color:white" href="'+url+'">Open video on X</a></blockquote><script async src="https://platform.twitter.com/widgets.js"></'+'script>'
-  return '<iframe class="player" title="X video" allow="fullscreen; picture-in-picture" sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox" style="border:0;width:100%;height:65dvh" srcdoc="'+doc.replaceAll('"','&quot;')+'"></iframe><a style="color:#ff625c;padding:8px 0" href="'+url+'" target="_blank" rel="noopener noreferrer">View original on X ↗</a>'
+  const src='https://platform.twitter.com/embed/Tweet.html?dnt=true&amp;theme=dark&amp;conversation=none&amp;id='+key.slice(2)
+  return '<iframe class="player" title="X video" allow="fullscreen; picture-in-picture" referrerpolicy="no-referrer" style="border:0;width:100%;height:72dvh;max-width:550px;margin:auto;display:block" src="'+src+'"></iframe><a style="color:#ff625c;padding:8px 0" href="'+url+'" target="_blank" rel="noopener noreferrer">View original on X ↗</a>'
 }
 export function gallery(thumbScript) {
   return `<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><title>America First Archive</title>

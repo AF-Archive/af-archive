@@ -200,7 +200,7 @@ test('live X clips appear automatically in catalog, permalink and receipt, witho
  const {items}=await (await get('/api/catalog')).json()
  assert.equal(items.length,1);assert.equal(items[0].thumbnail,'https://pbs.twimg.com/a.jpg')
  const page=await (await get('/item/x-99')).text()
- assert.match(page,/twitter-tweet/);assert.match(page,/x.com\/i\/status\/99/);assert.doesNotMatch(page,/download>/)
+ assert.match(page,/platform\.twitter\.com\/embed\/Tweet\.html/);assert.match(page,/x.com\/i\/status\/99/);assert.doesNotMatch(page,/download>/)
  assert.match(await (await get('/')).text(),/function xPlayer/)
  db.exec('DELETE FROM media')
  await tick()
