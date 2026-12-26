@@ -1,0 +1,180 @@
+// @TheAFArchive. No media downloads. Only identifiers and moderation state persist.
+const id=s=>typeof s==='string' && /^\d{1,19}$/.test(s)
+const sql=(env,q,...args)=>env.DB.prepare(q).bind(...args)
+const enc=s=>encodeURIComponent(s).replace(/[!'()*]/g,c=>'%'+c.charCodeAt(0).toString(16).toUpperCase())
+const pairs=o=>Object.keys(o).sort().map(k=>enc(k)+'='+enc(o[k])).join('&')
+async function requestX(env,path,query={},body){
+  const url='https://api.x.com/2/'+path, method=body?'POST':'GET'
+  const auth={oauth_consumer_key:env.X_API_KEY,oauth_nonce:crypto.randomUUID().replaceAll('-',''),
+    oauth_signature_method:'HMAC-SHA1',oauth_timestamp:String(Math.floor(Date.now()/1000)),
+    oauth_token:env.X_ACCESS_TOKEN,oauth_version:'1.0'}
+  const bytes=s=>new TextEncoder().encode(s)
+  const key=await crypto.subtle.importKey('raw',bytes(enc(env.X_API_SECRET)+'&'+enc(env.X_ACCESS_SECRET)),
+    {name:'HMAC',hash:'SHA-1'},false,['sign'])
+  const signed=[method,url,pairs({...query,...auth})].map(enc).join('&')
+  auth.oauth_signature=btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.sign('HMAC',key,bytes(signed)))))
+  const authorization='OAuth '+Object.entries(auth).map(([k,v])=>k+'="'+enc(v)+'"').join(', ')
+  const res=await fetch(url+(pairs(query)?'?'+pairs(query):''),{method,headers:{authorization,'content-type':'application/json'},
+    body:body?JSON.stringify(body):undefined,redirect:'error',signal:AbortSignal.timeout(12000)})
+  if(!res.ok)throw Error('X HTTP '+res.status)
+  return res.json()
+}
+async function setup(env){
+  for(const q of [
+    'CREATE TABLE IF NOT EXISTS x_state(k TEXT PRIMARY KEY,v TEXT NOT NULL)',
+    'CREATE TABLE IF NOT EXISTS x_stop(uid TEXT PRIMARY KEY)',
+    'CREATE TABLE IF NOT EXISTS x_queue(source TEXT PRIMARY KEY,mention TEXT UNIQUE,uid TEXT,ticket TEXT UNIQUE,status TEXT DEFAULT "pending",item TEXT,sent TEXT DEFAULT "waiting",created INTEGER)'
+  ])await env.DB.prepare(q.replaceAll('"',"'")).run()
+}
+const get=async(e,k)=>(await sql(e,'SELECT v FROM x_state WHERE k=?',k).first())?.v
+const set=(e,k,v)=>sql(e,'INSERT OR REPLACE INTO x_state VALUES(?,?)',k,String(v)).run()
+const month=()=>new Date().toISOString().slice(0,7)
+async function reserve(e,n){
+  const row=await sql(e,`INSERT INTO x_state VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=v+excluded.v
+    WHERE v+excluded.v<=5000 RETURNING v`,month(),String(n)).first()
+  if(!row)throw Error('Monthly X allowance reached')
+}
+async function ingest(e,t,me,api){
+  if(!id(t.id)||!id(t.author_id)||t.author_id===me)return
+  const uid=t.author_id
+  const text=t.text.replace(/@TheAFArchive\b/gi,'').replace(/https:\/\/t\.co\/\w+/g,'').trim()
+  if(/\b(stop|unsubscribe|opt[ -]?out)\b/i.test(text)){
+    await sql(e,'INSERT OR IGNORE INTO x_stop VALUES(?)',uid).run()
+    return
+  }
+  if(!/@TheAFArchive\b/i.test(t.text)||!/^((please )?(archive|submit)( this)?( please)?)?[.! ]*$/i.test(text))return
+  const refs=t.referenced_tweets||t.referenced_posts||[]
+  if(refs.some(r=>r.type==='retweeted'))return
+  const source=t.attachments?.media_keys?.length?t.id:(refs.find(r=>r.type==='quoted')||refs.find(r=>r.type==='replied_to'))?.id
+  if(!id(source)||await sql(e,'SELECT 1 FROM x_queue WHERE source=? OR mention=?',source,t.id).first())return
+  await reserve(e,35)
+  let r
+  try{r=await api(e,'tweets/'+source,{expansions:'attachments.media_keys,author_id','user.fields':'protected','media.fields':'type,duration_ms','tweet.fields':'possibly_sensitive,author_id,attachments'})}catch(err){
+    if(err.message==='X HTTP 404')return
+    throw err
+  }
+  if(r.data?.id!==source||r.data.possibly_sensitive||!r.includes?.users?.some(u=>u.id===r.data.author_id&&u.protected===false))return
+  if(!r.includes.media?.some(m=>r.data.attachments?.media_keys?.includes(m.media_key)&&
+    (m.type==='photo'||m.type==='animated_gif'||(m.type==='video'&&m.duration_ms>0&&m.duration_ms<=600000))))return
+  await sql(e,'INSERT OR IGNORE INTO x_queue(source,mention,uid,ticket,created,sent) VALUES(?,?,?,?,?,?)',
+    source,t.id,uid,crypto.randomUUID(),Date.now(),e.X_MODE==='live'?'waiting':'off').run()
+}
+export async function xTick(e,api=requestX){
+  if(!['live','review'].includes(e.X_MODE)||!e.DB||e.PREVIEW_DB||!e.MEDIA||!e.X_ACCESS_TOKEN)return
+  await setup(e)
+  const now=Date.now()
+  if(!await sql(e,`INSERT INTO x_state VALUES('lock',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v
+    WHERE CAST(v AS INTEGER)<? RETURNING v`,String(now+260000),now).first())return
+  try{
+    const fingerprint=String(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(e.X_ACCESS_TOKEN))))
+    let me=await get(e,'me')
+    if(!id(me)||await get(e,'identity')!==fingerprint){
+      await reserve(e,10)
+      const {data}=await api(e,'users/me')
+      if(data?.username?.toLowerCase()!=='theafarchive'||!id(data.id))throw Error('Wrong X account')
+      me=data.id
+      await set(e,'me',me);await set(e,'identity',fingerprint)
+    }
+    let start=await get(e,'start')
+    if(!start){await set(e,'start',new Date(now).toISOString().slice(0,19)+'Z');return}
+    const since=await get(e,'since'),page=await get(e,'page')
+    const params={'tweet.fields':'author_id,attachments,created_at',expansions:'referenced_posts',max_results:'10',
+      ...(since?{since_id:since}:{start_time:start}),...(page?{pagination_token:page}:{})}
+    await reserve(e,150)
+    let r
+    try{r=await api(e,'users/'+me+'/mentions',params)}
+    catch(err){
+      if(err.message!=='X HTTP 400')throw err
+      params.expansions='referenced_tweets.id'
+      r=await api(e,'users/'+me+'/mentions',params)
+    }
+    if(!Number.isInteger(r.meta?.result_count))throw Error('Incomplete mention response')
+    const rows=r.data||[]
+    await sql(e,'UPDATE x_state SET v=v-? WHERE k=?',150-rows.length*15,month()).run()
+    if(!page&&rows.length)await set(e,'newest',rows[0].id)
+    for(const t of rows)await ingest(e,t,me,api)
+    if(r.meta.next_token){await set(e,'page',r.meta.next_token);return}
+    const newest=await get(e,'newest')
+    if(id(newest))await set(e,'since',newest)
+    await set(e,'page','')
+    if(e.X_MODE==='live'){
+      const pending=await sql(e,`SELECT * FROM x_queue WHERE sent='waiting' AND status!='rejected'
+        AND uid NOT IN(SELECT uid FROM x_stop) AND created>? ORDER BY created LIMIT 5`,now-86400000).all()
+      for(const entry of pending.results){
+        await reserve(e,200)
+        if(!await sql(e,"UPDATE x_queue SET sent='check' WHERE source=? AND sent='waiting' AND status!='rejected' RETURNING source",entry.source).first())continue
+        const result=await api(e,'tweets',{},{
+          text:'Submitted for review. This link opens the media once approved: https://afarchive.com/submission/'+entry.ticket+' • Reply STOP to opt out.',
+          reply:{in_reply_to_tweet_id:entry.mention}
+        })
+        if(id(result.data?.id))await sql(e,"UPDATE x_queue SET sent='sent' WHERE source=?",entry.source).run()
+      }
+    }
+    await set(e,'last',new Date().toISOString())
+    await set(e,'error','')
+  }catch(err){
+    await set(e,'error',/^(X HTTP \d{3}|Monthly X allowance reached|Wrong X account)$/.test(err.message)?err.message:'X sync interrupted')
+    throw Error('X sync interrupted')
+  }finally{await set(e,'lock','0')}
+}
+
+export async function xRoute(req,e,auth){
+  const path=new URL(req.url).pathname
+  const missing=()=>new Response('Not found',{status:404})
+  if(path.startsWith('/submission/')){
+    const ticket=path.slice(12)
+    if(!/^[0-9a-f-]{36}$/.test(ticket)||!['GET','HEAD'].includes(req.method))return missing()
+    if(!await e.DB.prepare("SELECT name FROM sqlite_master WHERE name='x_queue'").first())return missing()
+    const row=await sql(e,'SELECT q.status,m.id FROM x_queue q LEFT JOIN media m ON q.item=m.id AND m.approved=1 WHERE ticket=?',ticket).first()
+    if(!row)return missing()
+    const headers={'Cache-Control':'no-store','X-Robots-Tag':'noindex','Content-Type':'text/html;charset=utf-8'}
+    if(row.status==='approved'&&row.id)return new Response(null,{status:302,headers:{...headers,Location:'/item/'+encodeURIComponent(row.id)}})
+    const msg=row.status==='pending'?'Submitted for review</h1><p>Come back to this link after approval to view the media.':'Media unavailable</h1><p>This submission is not public.'
+    return new Response('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>AF Archive</title><body style="background:#100d0e;color:white;font:18px system-ui;text-align:center;padding:18vh 6vw"><a style="color:#ff625c" href="/">AF ARCHIVE</a><h1>'+msg+'</p>',{headers})
+  }
+  if(req.method!=='POST'||req.headers.get('Origin')!==new URL(req.url).origin)return missing()
+  const b=await req.json().catch(()=>null)
+  const denied=await auth(req,e,b?.password,e.ADMIN_PASSWORD)
+  if(denied)return denied
+  await setup(e)
+  if(b.action==='approve'||b.action==='reject'){
+    const accept=b.action==='approve'
+    const item=accept?String(b.item||'').trim().replace(/^https:\/\/afarchive\.com\/item\//,''):null
+    if(accept&&!await sql(e,'SELECT id FROM media WHERE id=? AND approved=1',item).first())return new Response('Choose a published archive item.',{status:400})
+    if(!await sql(e,"UPDATE x_queue SET status=?,item=? WHERE ticket=? AND status='pending' RETURNING ticket",accept?'approved':'rejected',item,b.ticket).first())return new Response('Already reviewed.',{status:409})
+  }
+  const {results}=await e.DB.prepare("SELECT source,ticket,sent FROM x_queue WHERE status='pending' ORDER BY created LIMIT 100").all()
+  return Response.json({results,mode:e.X_MODE||'off',last:await get(e,'last'),error:await get(e,'error'),reserved:Number(await get(e,month())||0)/1000})
+}
+
+export function xPanel(){
+  return `<button id="xLoad">X submissions</button><div id="xBox" aria-live="polite"></div>
+<script>
+async function xReview(action='list',ticket='',item=''){
+  const box=document.getElementById('xBox')
+  const password=document.getElementById('pw').value
+  if(!password){box.textContent='Enter your admin password first.';return}
+  const response=await fetch('/api/x-review',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password,action,ticket,item})})
+  if(!response.ok){box.textContent=response.status===400?'Choose a published archive item.':'Could not load submissions. Check your password and refresh.';return}
+  const data=await response.json()
+  box.textContent='@TheAFArchive · '+data.mode+' · Last check: '+(data.last||'none')+' · Estimated budget used: $'+data.reserved.toFixed(3)+' / $5 · '+(data.error||'')
+  if(!data.results.length)box.append(' No pending X submissions.')
+  for(const row of data.results){
+    const div=document.createElement('div'),a=document.createElement('a'),input=document.createElement('input')
+    div.className='item'
+    a.href='https://x.com/i/status/'+row.source;a.target='_blank';a.rel='noopener noreferrer';a.style.color='#ff625c'
+    a.textContent='View original post ↗'
+    input.placeholder='Published item URL or ID'
+    div.append(a,' · Reply: '+row.sent,document.createElement('br'),input)
+    for(const action of ['approve','reject']){
+      const btn=document.createElement('button')
+      btn.textContent=action==='approve'?'Approve and link':'Reject'
+      btn.onclick=()=>{if(confirm(action==='approve'?'Link this authorized, published item to the submission?':'Reject this submission?'))xReview(action,row.ticket,input.value)}
+      div.append(btn)
+    }
+    box.append(div)
+  }
+}
+document.getElementById('xLoad').onclick=()=>xReview()
+</script>`
+}

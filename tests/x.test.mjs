@@ -1,0 +1,86 @@
+import {test} from 'node:test'
+import assert from 'node:assert/strict'
+import {DatabaseSync} from 'node:sqlite'
+import {readFileSync} from 'node:fs'
+import {xTick,xRoute,xPanel} from '../src/x.mjs'
+import {buildProduction} from '../scripts/production.mjs'
+function fixture(){
+ const db=new DatabaseSync(':memory:')
+ db.exec(readFileSync('tests/local.sql','utf8'))
+ const e={X_MODE:'live',X_ACCESS_TOKEN:'dummy',MEDIA:{},DB:{prepare(q){
+  const stmt=db.prepare(q);let args=[]
+  return {bind(...a){args=a;return this},first:()=>stmt.get(...args),run:()=>stmt.run(...args),all:()=>({results:stmt.all(...args)})}
+ }}}
+ const rows=[{id:'100',author_id:'5',text:'@TheAFArchive',referenced_posts:[{type:'replied_to',id:'99'}]}]
+ const posts=[]
+ const api=async(e,path,query,body)=>{
+  if(path==='users/me')return {data:{id:'1',username:'TheAFArchive'}}
+  if(path==='users/1/mentions')return {data:rows,meta:{result_count:rows.length}}
+  if(path==='tweets/99')return {data:{id:'99',author_id:'7',attachments:{media_keys:['key']}},includes:{
+   users:[{id:'7',protected:false}],media:[{type:'video',duration_ms:600000,media_key:'key'}]}}
+  if(path==='tweets'){posts.push(body);return {data:{id:'555'}}}
+  throw Error(path)
+ }
+ const tick=()=>xTick(e,api)
+ const route=(p,b,auth=()=>null)=>xRoute(new Request('https://afarchive.com/'+p,b?{method:'POST',headers:{origin:'https://afarchive.com'},body:JSON.stringify(b)}:{}),e,auth)
+ return {e,db,rows,posts,api,tick,route}
+}
+test('single reply, opaque link, published media only, no stale redirect',async()=>{
+ const {tick,db,posts,route}=fixture()
+ await tick();assert.equal(posts.length,0);await tick();await tick()
+ assert.equal(posts.length,1);assert.equal(posts[0].reply.in_reply_to_tweet_id,'100')
+ const {ticket}=db.prepare('SELECT ticket FROM x_queue').get()
+ assert.ok(posts[0].text.includes('/submission/'+ticket))
+ const status=()=>route('submission/'+ticket)
+ assert.match(await (await status()).text(),/Submitted for review/)
+ const link=()=>route('api/x-review',{ticket,action:'approve',item:'https://afarchive.com/item/abc'})
+ db.exec("INSERT INTO media(id,filename,r2_key,category,uploaded_at,approved) VALUES ('abc','f','f','Clips',1,0)")
+ assert.equal((await link()).status,400)
+ db.exec('UPDATE media SET approved=1')
+ assert.equal((await link()).status,200)
+ assert.equal((await status()).headers.get('location'),'/item/abc')
+ db.exec('UPDATE media SET approved=0')
+ assert.equal((await status()).headers.get('location'),null)
+ assert.equal((await route('api/x-review',{},()=>new Response('',{status:401}))).status,401)
+})
+test('STOP, review mode, no historic replies and rejected status',async()=>{
+ const {tick,rows,posts,route,e,db}=fixture()
+ rows.push({id:'101',author_id:'5',text:'@TheAFArchive STOP'})
+ await tick();await tick();assert.equal(posts.length,0)
+ const {ticket}=db.prepare('SELECT ticket FROM x_queue').get()
+ await route('api/x-review',{ticket,action:'reject'})
+ assert.match(await (await route('submission/'+ticket)).text(),/unavailable/)
+ const f=fixture();f.e.X_MODE='review';await f.tick();await f.tick();f.e.X_MODE='live';await f.tick();assert.equal(f.posts.length,0)
+})
+test('disabled, wrong identity and exhausted budget cannot post',async()=>{
+ const {e,db,tick,posts}=fixture()
+ await xTick({...e,X_MODE:'off'},()=>assert.fail())
+ await assert.rejects(xTick(e,async()=>({data:{id:'5',username:'other'}})))
+ await tick()
+ db.prepare("UPDATE x_state SET v='4999' WHERE k=?").run(new Date().toISOString().slice(0,7))
+ await assert.rejects(tick());assert.equal(posts.length,0)
+})
+test('skip private or long media, self and ordinary conversation',async()=>{
+ for(const kind of ['private','long','self','chat']){
+  const {e,tick,api,posts,rows,db}=fixture()
+  await tick()
+  if(kind==='self')rows[0].author_id='1'
+  if(kind==='chat')rows[0].text='Hello @TheAFArchive'
+  await xTick(e,async(...args)=>{
+   const r=await api(...args)
+   if(r.includes){if(kind==='private')r.includes.users[0].protected=true
+   if(kind==='long')r.includes.media[0].duration_ms++}
+   return r
+  })
+  assert.equal(posts.length,0);assert.equal(db.prepare('SELECT count(*) n FROM x_queue').get().n,0)
+ }
+})
+test('uncertain send never retried and compiled scheduler defaults off',async()=>{
+ const {tick,api,e,posts}=fixture()
+ await tick()
+ await assert.rejects(xTick(e,async(...args)=>{const r=await api(...args);if(args[1]==='tweets')throw Error('timeout');return r}))
+ await tick();assert.equal(posts.length,1)
+ const {default:app}=await import('data:text/javascript;base64,'+Buffer.from(buildProduction()).toString('base64'))
+ await app.scheduled({},{})
+ new Function(xPanel().split('<script>')[1].split('</script>')[0])
+})

@@ -1,3 +1,4 @@
+import { xTick, xRoute, xPanel } from './x.mjs'
 import { cleanup, removeItem } from './cleanup.mjs'
 import { manageKeys, uploader } from './contributors.mjs'
 import { community } from './community.mjs'
@@ -168,6 +169,7 @@ export default {
       });
     }
 
+    if(path==='/api/x-review'||path.startsWith('/submission/'))return xRoute(request,env,checkPassword)
     if (path === "/admin") {
       return new Response(renderAdmin(env.SITE_TITLE), {
         headers: { "Content-Type": "text/html; charset=utf-8" },
@@ -863,7 +865,7 @@ ${title==='AF Archive preview'?'<p style="color:#ff9c82">PRIVATE PREVIEW · Test
 <button onclick="loadPending()">Load pending</button>
 <button id="missingBtn" onclick="generateMissing()">Generate missing thumbnails</button>
 <p id="missingStatus"></p>
-<button id="retryCleanup">Retry pending file removals</button><p id="cleanupStatus" role="status"></p><button id="keys">Contributor keys</button><div id="keyList"></div><button id="moderate">Review comments and links</button><div id="community"></div><script defer src="/moderate.js"></script><div id="list"></div><h2>Published media</h2><input id="lookup" aria-label="Search published media" maxlength="160"><button id="searchMedia">Search</button><div id="published"></div>
+<button id="retryCleanup">Retry pending file removals</button><p id="cleanupStatus" role="status"></p><button id="keys">Contributor keys</button><div id="keyList"></div>${xPanel()}<button id="moderate">Review comments and links</button><div id="community"></div><script defer src="/moderate.js"></script><div id="list"></div><h2>Published media</h2><input id="lookup" aria-label="Search published media" maxlength="160"><button id="searchMedia">Search</button><div id="published"></div>
 <script>${SHARED_JS}${THUMB_JS}
 async function generateMissing() {
   const password = document.getElementById('pw').value;

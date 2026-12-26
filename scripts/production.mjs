@@ -22,7 +22,7 @@ async function productionFetch(request,env,ctx){
     DB:env.DB,MEDIA:env.MEDIA,SITE_TITLE:env.SITE_TITLE||'America First Archive',
     ADMIN_PASSWORD:env.ADMIN_PASSWORD,UPLOAD_PASSWORD:env.UPLOAD_PASSWORD,
     ALLOW_LEGACY_UPLOAD:env.UPLOAD_PASSWORD&&env.UPLOAD_PASSWORD!==env.ADMIN_PASSWORD?'yes':'no',
-    RATE_SECRET:env.RATE_SECRET
+    RATE_SECRET:env.RATE_SECRET,X_MODE:env.X_MODE
   },ctx)
   const headers=new Headers(response.headers)
   headers.set('X-Content-Type-Options','nosniff')
@@ -36,7 +36,7 @@ async function productionFetch(request,env,ctx){
 }
 
 export function buildProduction(){
-  const code=bundleArchive()+'export default {fetch:'+productionFetch.toString()+'}\n'
+  const code=bundleArchive()+'export default {fetch:'+productionFetch.toString()+',scheduled:async(event,env)=>xTick(env)}\n'
   if(/preview_only|preview-only.txt|__Host-af_preview|PREVIEW_PASSWORD|Private preview/.test(code))throw Error('Preview gate found')
   return code
 }
